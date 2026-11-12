@@ -428,8 +428,10 @@ class KeyHints(_KeyHints):
 
     The widget is now the family's (:class:`vinsynlib.ui.hints.KeyHints`),
     which is k2kremote's and eosed's approach arrived at four times over and
-    is now written once. What this subclass adds is the one thing the shared
-    widget does not do: ``set_blocks``.
+    is now written once. The shared widget caps the legend at ``MAX_LINES``
+    and points at the full list; this one raises the cap to fit its own
+    legend, and adds the one thing the shared widget does not do:
+    ``set_blocks``.
 
     The right column shows one of two things -- the parameter table or the
     disk browser -- and half the keys change with it, so the legend changes
@@ -438,6 +440,15 @@ class KeyHints(_KeyHints):
     and the shared one is the same widget with the same folding and the same
     reason for it.
     """
+
+    # The family caps the legend at two lines and lets an app pick its own.
+    # Two is right for the canonical list; s3ked's is longer, and the disk
+    # browser's is longer still. Measured at a hundred columns (98 usable):
+    # the main legend wraps to three lines and the browser's to four, so a
+    # two-line cap would hide `? Help` in both and `left Back to list` in
+    # the browser's. Four shows each whole list at that width and still
+    # caps it on a narrow terminal.
+    MAX_LINES = 4
 
     def set_blocks(self, blocks) -> None:
         """Replace the legend, in place.

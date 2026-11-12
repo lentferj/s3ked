@@ -1369,7 +1369,9 @@ async def test_the_key_legend_shows_every_binding_at_80_columns():
 
     KeyHints folds instead -- k2kremote's and eosed's answer to the same
     problem, ported rather than reinvented. Nothing is hidden; the legend
-    grows a line.
+    grows a line. The widget caps the fold at ``KeyHints.MAX_LINES`` (see
+    ``test_the_legend_caps_where_s3ked_needs_it``); this test measures the
+    fold itself.
     """
     from s3ked.app import S3kedApp, legend_blocks, wrap_blocks
 
@@ -1402,6 +1404,35 @@ def test_a_hint_wider_than_the_terminal_takes_its_own_line():
     folded = wrap_blocks(["q Quit", "x " + "a very long description" * 3], 20)
     assert "a very long description" in folded
     assert folded.splitlines()[0] == "q Quit"
+
+
+def test_the_legend_caps_where_s3ked_needs_it():
+    """The family caps the legend; s3ked chooses four lines, deliberately.
+
+    vinsynlib 0.4.4 truncates at ``KeyHints.MAX_LINES`` (two by default)
+    and ends the last line with a pointer to the full list, so an uncapped
+    legend can no longer eat half a narrow terminal. Two is right for the
+    canonical list; s3ked's is longer, and the disk browser's is longer
+    still. Measured at a hundred columns (98 usable): the main legend wraps
+    to three lines and the browser's to four. A two-line cap would hide
+    `? Help` in both and `left Back to list` in the browser's, behind the
+    pointer. Four shows each whole list at that width.
+    """
+    from s3ked.app import KeyHints, S3kedApp, legend_blocks
+    from vinsynlib.keys import LEGEND_SEPARATOR, wrap_blocks
+
+    assert KeyHints.MAX_LINES == 4
+    main = legend_blocks(S3kedApp.BINDINGS)
+    disk = list(S3kedApp._DISK_HINTS) + main
+    for blocks, needles in (
+        (main, ("q Quit", "g Main menu", "? Help")),
+        (disk, ("esc back", "enter select volume", "g Main menu", "? Help", "left Back to list")),
+    ):
+        lines = wrap_blocks(blocks, 100 - 2, LEGEND_SEPARATOR).split("\n")
+        assert len(lines) <= KeyHints.MAX_LINES, len(lines)
+        shown = "\n".join(lines[: KeyHints.MAX_LINES])
+        for needle in needles:
+            assert needle in shown, needle
 
 
 async def test_the_keygroup_pane_shows_real_key_ranges():
