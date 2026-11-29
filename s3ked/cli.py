@@ -370,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_arguments(
         parser,
         port=True,
+        scan=True,
         channel=False,
         exclusive_channel=True,
         demo=True,
@@ -452,6 +453,7 @@ def _build_bridge(args):
     return b.S3kBridge.autodetect(
         channels=channels,
         config_path=args.config or b.DEFAULT_CONFIG_PATH,
+        scan=bool(args.scan),
         on_try=lambda name: print(f"  probing {name}...", file=sys.stderr),
     )
 

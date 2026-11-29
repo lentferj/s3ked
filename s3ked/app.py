@@ -3917,6 +3917,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_arguments(
         parser,
         port=True,
+        scan=True,
         channel=False,
         exclusive_channel=True,
         demo=True,
@@ -3966,6 +3967,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 bridge = b.S3kBridge.autodetect(
                     channels=(channel,) if channel is not None else (0,),
                     config_path=args.config or b.DEFAULT_CONFIG_PATH,
+                    scan=bool(args.scan),
                 )
         except Exception as exc:
             sys.exit(f"error: {exc}")

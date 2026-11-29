@@ -1077,14 +1077,23 @@ class S3kBridge:
         timeout: float = AUTODETECT_TIMEOUT,
         on_try: Optional[Callable[[str], None]] = None,
         config_path: Optional[str] = DEFAULT_CONFIG_PATH,
+        scan: bool = False,
     ) -> "S3kBridge":
         """Find a sampler by sweeping output ports with a harmless RSTAT.
 
         ``channels`` defaults to the factory channel alone. Widening it
         multiplies the sweep cost by its length, because this protocol offers
         no broadcast address -- see the module docstring.
+
+        ``scan=True`` is what ``--scan`` reaches, and it skips the
+        remembered-port fast path below: the whole point is that the
+        remembered name no longer names the port, so probing it first is one
+        wasted round trip in front of a sweep that was going to happen
+        anyway. It still writes what it finds back, so the remembered name
+        is right again by the time the editor opens -- which is what makes
+        this worth having after the unit moves.
         """
-        cached = load_last_ports(config_path) if config_path else None
+        cached = None if scan else (load_last_ports(config_path) if config_path else None)
         if cached:
             found = cls._try_pair(
                 cached[0],

@@ -44,10 +44,21 @@ def test_the_editor_flags_match_the_family() -> None:
     # change at all, so there is no channel to send one on, and a flag
     # accepted and then ignored is worse than no flag. `forbidden` is how
     # that is stated rather than merely left out.
+    #
+    # --scan was on this list until 2026-11-29, and its absence there was
+    # undocumented: the entry went in when the family contract was first
+    # written, with --channel the only one given a reason. Nothing about the
+    # sampler supports that exclusion. s3k's autodetect sweeps and remembers
+    # like every other tool's, vinsynlib.spec declares --scan a canonical
+    # flag, and the siblings that have it use it for the same reason this
+    # one now does -- USB re-enumeration renumbers ALSA clients out from
+    # under a remembered port name. "A tool adds what its hardware needs"
+    # says nothing about hardware that is absent; this tool's hardware
+    # moves, and the flag exists for exactly that.
     problems = conformance.check_flags(
         build_app_parser(),
-        required=("port", "exclusive-channel", "demo", "timeout", "config", "allow-write"),
-        forbidden=("channel", "favorites", "scan"),
+        required=("port", "exclusive-channel", "demo", "timeout", "config", "allow-write", "scan"),
+        forbidden=("channel", "favorites"),
     )
     assert not problems, "\n".join(problems)
 

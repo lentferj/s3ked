@@ -465,6 +465,18 @@ opens no MIDI ports at all:
 .venv/bin/s3ked  --demo                  # the TUI
 ```
 
+The editor takes `--scan` for the morning the sampler moved: USB
+re-enumeration renumbers ALSA clients out from under a remembered name, so
+the port that answered last time is no longer there. A launch with `--scan`
+skips the remembered pair and sweeps every port instead, then writes what it
+found back — so the next launch is the fast one again. Without it, the
+remembered port is tried first and the sweep only happens when it does not
+answer.
+
+```sh
+.venv/bin/s3ked --scan
+```
+
 ## Using it
 
 ```sh

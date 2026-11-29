@@ -628,6 +628,70 @@ def test_autodetect_finds_a_device(monkeypatch):
     assert "Sampler" in bridge.description
 
 
+# --- --scan ------------------------------------------------------------------
+# The family's flag, and the reason it is worth having rather than being
+# "--port with more typing": USB re-enumeration renumbers ALSA clients out
+# from under a remembered name, so after the unit moves the saved pair names
+# ports that are not there. p2ked and eosed ask the same three questions.
+
+
+def test_scan_skips_the_remembered_port_entirely(monkeypatch, tmp_path):
+    """--scan asks for the sweep, not for a probe of the file then the sweep."""
+    path = str(tmp_path / "config.toml")
+    config.save_last_ports("Gone", "Gone", path)
+    seen = []
+    real = S3kBridge._try_pair
+
+    def record(*a, **k):
+        seen.append(a)
+        return real(*a, **k)
+
+    monkeypatch.setattr(S3kBridge, "_try_pair", record)
+    cls = type("P", (_AnsweringPort,), {"PENDING": []})
+    _install(monkeypatch, cls, ["Sampler"])
+
+    bridge = S3kBridge.autodetect(timeout=0.1, config_path=path, scan=True)
+
+    assert seen == [], "the remembered pair was probed before the sweep"
+    assert "Sampler" in bridge.description
+
+
+def test_scan_still_remembers_what_it_found(monkeypatch, tmp_path):
+    """The other half of --scan's contract: config.toml is right again by the
+    time the editor opens, so the next launch takes the fast path."""
+    path = str(tmp_path / "config.toml")
+    config.save_last_ports("Gone", "Gone", path)
+    cls = type("P", (_AnsweringPort,), {"PENDING": []})
+    _install(monkeypatch, cls, ["Sampler"])
+
+    S3kBridge.autodetect(timeout=0.1, config_path=path, scan=True)
+
+    assert config.load_last_ports(path) == ("Sampler", "Sampler")
+
+
+def test_without_scan_the_remembered_port_is_still_tried(monkeypatch, tmp_path):
+    """The fast path is the point of the cache, and --scan must not have
+    broken it: one sweep that costs a probe per port is exactly what the
+    remember-and-reuse design exists to avoid."""
+    path = str(tmp_path / "config.toml")
+    config.save_last_ports("Sampler", "Sampler", path)
+    seen = []
+    real = S3kBridge._try_pair
+
+    def record(*a, **k):
+        seen.append(a)
+        return real(*a, **k)
+
+    monkeypatch.setattr(S3kBridge, "_try_pair", record)
+    cls = type("P", (_AnsweringPort,), {"PENDING": []})
+    _install(monkeypatch, cls, ["Sampler"])
+
+    bridge = S3kBridge.autodetect(timeout=0.1, config_path=path)
+
+    assert len(seen) == 1, "the remembered pair was never tried"
+    assert "Sampler" in bridge.description
+
+
 def test_autodetect_rejects_a_thru_loop_echoing_our_probe(monkeypatch):
     """The discriminator: we send RSTAT and require STAT back.
 
