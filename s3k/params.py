@@ -405,15 +405,16 @@ _PARAMS: List[Parameter] = [
         255,
         values={256: "OMNI"},
         display_offset=1,
-        desc="MIDI channel",
+        desc="MIDI channel: 1-16, or 256 for OMNI",
         notes=(
-            'range as written: "255 signifies OMNI, 0 to 15 indicate MIDI '
-            'channel". 0-BASED IN THE REGISTER, 1-BASED ON THE PANEL, like '
-            "PRGNUM and POLYPH: the panel says Ch 1-16 and the register "
-            "holds 0-15. `values` is keyed on the DISPLAY value, so OMNI is "
-            "256 here even though it stores 255 -- the same rule "
-            "describe_value states, and the first field where both an "
-            "offset and a mapping apply."
+            "REGISTER VALUES: 0-15 are the channels, 255 is OMNI; this box "
+            "takes the panel's 1-16 and 256. range as written: \"255 "
+            'signifies OMNI, 0 to 15 indicate MIDI channel" -- the register, '
+            "and reading it as the panel's number is what made a typed 5 "
+            "arrive as Ch 6. 0-BASED IN THE REGISTER, 1-BASED ON THE PANEL, "
+            "like PRGNUM and POLYPH. `values` is keyed on the DISPLAY value, "
+            "so OMNI is 256 here even though it stores 255 -- the first "
+            "field where both an offset and a mapping apply."
         ),
     ),
     _p(
@@ -3263,14 +3264,15 @@ _PARAMS: List[Parameter] = [
         values={256: "OMNI"},
         display_offset=1,
         models="S2000/S3000XL/S3200XL",
-        desc="MIDI channel this part responds to, irrespective of part number",
-        notes='range as written: "255 signifies OMNI, 0 to 15 indicate MIDI '
-        'channel". MEASURED 2026-08-18 (§134): the register STORES any '
-        "value to 255 -- 22 was written and read back verbatim -- but "
-        'the panel displays 22 as "Ch 16", so it is CLAMPED IN USE. '
-        "The declared range describes what the register holds, not what "
-        "the machine acts on; the same distinction K_FREQ is suspected "
-        "of and this one is demonstrated",
+        desc="MIDI channel this part responds to: 1-16, or 256 for OMNI",
+        notes="REGISTER VALUES: 0-15 are the channels, 255 is OMNI; this "
+        "box takes the panel's 1-16 and 256. range as written: "
+        '"255 signifies OMNI, 0 to 15 indicate MIDI channel" -- the '
+        "register, not the panel. "
+        "MEASURED 2026-08-18 (§134): the register STORES any value to 255 "
+        "-- 22 was written and read back verbatim -- but the panel displays "
+        '22 as "Ch 16", so it is CLAMPED IN USE. The declared range '
+        "describes what the register holds, not what the machine acts on.",
     ),
     _p(
         "multipart",

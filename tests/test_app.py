@@ -751,7 +751,7 @@ async def test_reading_the_disk_needs_no_write_gate():
 
 
 async def test_the_disk_pane_shows_the_load_source():
-    """The panel's own words: HARD-:C vol 001."""
+    """The source line, numbered like the list beside it: HARD-:C vol 000."""
     from textual.widgets import Static
     from s3ked.app import S3kedApp
     from s3ked.demo import DemoBridge
@@ -765,13 +765,14 @@ async def test_the_disk_pane_shows_the_load_source():
         title = str(app.query_one("#disk-title", Static).render())
 
     assert "HARD-:A" in title
-    # The selected volume is shown 1-based, as the panel shows it (§96).
-    # It vanished from this line for an hour when the register was thought
-    # not to exist; the count ("34 vol") is a different number and both
+    # 0-based, like the volume list (`v0` ...) and the register. §96's
+    # "at 005" was the panel's transient stepping text, not this page, which
+    # shows the volume's name and no number -- so the list's index is the
+    # one to agree with. The count ("12 vol") is a different number and both
     # belong here.
     import re
 
-    assert re.search(r"vol 0*1\b", title), f"the selected volume, 1-based: {title!r}"
+    assert re.search(r"vol 0*0\b", title), f"the selected volume, 0-based: {title!r}"
     assert re.search(r"\d+ vol\b", title), "the volume count is still wanted"
     assert "SCSI 4" in title
 
@@ -5558,3 +5559,34 @@ async def test_closing_the_source_dialog_leaves_the_disk_browser_open():
             await pilot.pause()
 
         assert app._disk_showing, "the disk browser closed with the dialog"
+
+
+async def test_the_channel_editor_speaks_panel_numbers():
+    """The box takes 1-16 or 256, and must not quote the register's 0-15.
+
+    Reported from a screenshot: `range: 1..256` next to a note opening with
+    "0 to 15 indicate MIDI channel" reads as a contradiction, because the
+    note quotes the REGISTER and the box takes the PANEL's numbers.
+    """
+    from textual.widgets import DataTable, Label
+
+    from s3ked.app import EditValueScreen, S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        table = app.query_one("#parameters", DataTable)
+        row = next(i for i, prm in enumerate(app._param_rows) if prm.name == "PMCHAN")
+        table.move_cursor(row=row)
+        await pilot.press("e")
+        await pilot.pause()
+        assert isinstance(app.screen, EditValueScreen)
+        text = " ".join(str(label.render()) for label in app.screen.query(Label))
+
+    assert "1-16" in text, text
+    assert "256 = OMNI" in text, text
+    # The register's "0 to 15" must not appear: the box takes panel numbers,
+    # and a note quoting the register reads as a second, contradictory rule.
+    assert "0 to 15" not in text, text
+    assert "REGISTER" not in text, text

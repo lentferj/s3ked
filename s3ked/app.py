@@ -930,12 +930,26 @@ class EditValueScreen(ModalScreen[Optional[str]]):
         span = (
             _display_range(param) if param.kind == "num" else f"text, up to {param.size} characters"
         )
+        if param.values:
+            # Named values belong on the range line: "range: 1..256" alone
+            # reads as 256 channels, and a note that then says "0 to 15" is
+            # the register's language, not the one this box takes.
+            named = ", ".join(f"{v} = {name}" for v, name in sorted(param.values.items()))
+            span = f"{span}  ({named})"
         with Vertical(id="edit-box"):
             yield Label(f"[b]{param.name}[/b]  ({param.group})")
             if param.desc:
                 yield Label(param.desc, id="edit-desc")
             yield Label(f"range: {span}")
-            if param.notes:
+            # NOT the note, for a field with a display offset. Those notes
+            # are the measured record and they are written in REGISTER
+            # numbers -- PMCHAN's quotes the spec's "0 to 15", PRGNUM's is a
+            # caller audit. The box takes the PANEL's numbers, so showing the
+            # note here asks for one and explains the other. desc and the
+            # range line already say everything a person typing needs;
+            # `s3kcli get` still prints the note for anyone who wants the
+            # record.
+            if param.notes and not param.display_offset:
                 yield Label(f"note: {param.notes}", id="edit-note")
             yield Input(value=str(self.current), id="edit-input")
 
@@ -1939,12 +1953,20 @@ class S3kedApp(App):
 
     @staticmethod
     def _describe_source(source) -> str:
-        """The LOAD page as the panel writes it: HARD-:C vol 003 (SCSI 3).
+        """The LOAD source line: HARD-:C vol 000 (SCSI 3).
 
-        The volume is 1-based here and 0-based in the register, matching the
-        panel (§96). It went missing from this line for an hour on the way:
-        the key really was absent from `load_source()`, because the register
-        had been found and misnamed rather than not found.
+        The volume is 0-BASED here, matching the list beside it (`v0` ...
+        `v11`) and the register. §96 recorded the panel saying "at 005"
+        while a volume was being stepped, and that reading is 1-based --
+        but it is the transient step text, not the LOAD page, which carries
+        the volume's NAME and no number. So there is no panel number for
+        this line to agree with, and two 0-based numbers on one screen that
+        disagree about the same volume is the worse defect: the list's
+        index is the one a person picks from.
+
+        The volume went missing from this line for an hour on the way: the
+        key really was absent from `load_source()`, because the register had
+        been found and misnamed rather than not found.
         """
         if not source:
             return ""
@@ -1953,7 +1975,7 @@ class S3kedApp(App):
         )
         letter = chr(65 + source.get("partition", 0))
         volume = source.get("volume")
-        shown = f" vol {volume + 1:03d}" if volume is not None else ""
+        shown = f" vol {volume:03d}" if volume is not None else ""
         return f"{device}-:{letter}{shown}  (SCSI {source.get('scsi_drive_id')})"
 
     def action_partition_prev(self) -> None:
