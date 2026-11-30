@@ -36,7 +36,7 @@ and the test suite subclasses it for individual scenarios.
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, cast
 
 from s3k import messages as m
 from s3k import params as p
@@ -144,7 +144,8 @@ class DemoBridge:
             # machine's stored bytes, and renumber_after_load below already
             # writes this field raw for the same reason.
             header[p.lookup(("program", "PRGNUM")).offset] = index
-            self._write_named(header, "program", "PMCHAN", index % 16)
+            # display space, like PRGNUM above: PMCHAN carries an offset now
+            self._write_named(header, "program", "PMCHAN", index % 16 + 1)
             self._write_named(header, "program", "PRIORT", 1)
             self._write_named(header, "program", "PLAYLO", 21)
             self._write_named(header, "program", "PLAYHI", 127)
@@ -207,7 +208,8 @@ class DemoBridge:
             self._write_named(
                 raw, "multipart", "PRNAME", self._programs[part % len(self._programs)]
             )
-            self._write_named(raw, "multipart", "PMCHAN", part)
+            # display space: PMCHAN carries display_offset=1
+            self._write_named(raw, "multipart", "PMCHAN", part + 1)
             self._write_named(raw, "multipart", "PRIORT", 1)
             self._write_named(raw, "multipart", "PLAYLO", 21)
             self._write_named(raw, "multipart", "PLAYHI", 127)
@@ -323,7 +325,7 @@ class DemoBridge:
         touched = [
             part
             for part in self._multi_parts
-            if p.decode_field(pmchan, part[pmchan.offset : pmchan.end]) == channel
+            if cast(int, p.decode_field(pmchan, part[pmchan.offset : pmchan.end])) - 1 == channel
         ]
         if not touched:
             raise DemoError(f"no part answers on channel {channel}")

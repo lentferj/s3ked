@@ -403,9 +403,18 @@ _PARAMS: List[Parameter] = [
         "program.midi",
         0,
         255,
-        values={255: "OMNI"},
+        values={256: "OMNI"},
+        display_offset=1,
         desc="MIDI channel",
-        notes='range as written: "255 signifies OMNI, 0 to 15 indicate MIDI channel"',
+        notes=(
+            'range as written: "255 signifies OMNI, 0 to 15 indicate MIDI '
+            'channel". 0-BASED IN THE REGISTER, 1-BASED ON THE PANEL, like '
+            "PRGNUM and POLYPH: the panel says Ch 1-16 and the register "
+            "holds 0-15. `values` is keyed on the DISPLAY value, so OMNI is "
+            "256 here even though it stores 255 -- the same rule "
+            "describe_value states, and the first field where both an "
+            "offset and a mapping apply."
+        ),
     ),
     _p(
         "program",
@@ -3251,7 +3260,8 @@ _PARAMS: List[Parameter] = [
         "multipart.midi",
         0,
         255,
-        values={255: "OMNI"},
+        values={256: "OMNI"},
+        display_offset=1,
         models="S2000/S3000XL/S3200XL",
         desc="MIDI channel this part responds to, irrespective of part number",
         notes='range as written: "255 signifies OMNI, 0 to 15 indicate MIDI '
@@ -3632,7 +3642,8 @@ def describe_value(param: Parameter, value) -> str:
 
         # *value* already carries the display offset -- decode_field applied
         # it -- so nothing is added here. `values` keys are display values
-        # too, which matters only for a field that has both, and none does.
+        # too, which matters for a field that has BOTH: PMCHAN is the first,
+        # with OMNI stored as 255 and therefore keyed as 256.
         if param.values and number in param.values:
             return param.values[number]
 

@@ -384,8 +384,21 @@ _GLOSS_WIDTH = 42
 
 
 def _distance_to_range(param, value: int) -> int:
-    """How far outside `param`'s declared range `value` sits; 0 if inside."""
-    return max(param.minimum - value, value - param.maximum, 0)
+    """How far outside `param`'s declared range `value` sits; 0 if inside.
+
+    `value` is in DISPLAY space and the declared range is in REGISTER space,
+    which differ wherever `display_offset` is set -- `PRGNUM`, `POLYPH` and
+    now `PMCHAN`. Not subtracting it here made OMNI (255 stored, 256
+    displayed) read as one past a 0..255 maximum, so a nudge would have
+    walked it down to stored 254: a valid channel, silently chosen.
+    """
+    stored = value - param.display_offset
+    return max(param.minimum - stored, stored - param.maximum, 0)
+
+
+def _display_range(param) -> str:
+    """The declared range as the panel and the edit box number it."""
+    return f"{param.minimum + param.display_offset}..{param.maximum + param.display_offset}"
 
 
 def _gloss(param) -> str:
@@ -883,12 +896,12 @@ _MULTI_PARTS = 16
 def _multi_channel_label(value) -> str:
     """A part's MIDI channel as the machine's panel shows it.
 
-    `PMCHAN` is 0-based in the register and 1-based on the panel, the same
-    convention as `PRGNUM`, keygroups, FX slots, volume and V-curve. 255 is
-    OMNI, and §134's note on the field records that the panel CLAMPS
-    anything above 15 to "Ch 16" while the register stores it verbatim --
-    so this clamps too rather than printing a number the panel would never
-    show.
+    `PMCHAN` carries `display_offset=1`, so the header hands back the
+    PANEL's number already: 1-16, with OMNI as 256 (stored 255). The same
+    convention as `PRGNUM`, keygroups, FX slots, volume and V-curve. §134's
+    note records that the panel CLAMPS a stored value above 15 to "Ch 16"
+    while keeping the byte, so this clamps too rather than printing a
+    number the panel would never show.
 
     A failed read arrives as "" or "?" and is passed through untouched;
     those mean "unknown", which is not a channel.
@@ -897,9 +910,9 @@ def _multi_channel_label(value) -> str:
         number = int(value)
     except (TypeError, ValueError):
         return str(value)
-    if number == 255:
+    if number == 256:  # stored 255, OMNI
         return "OMNI"
-    return str(min(number, 15) + 1)
+    return str(max(1, min(number, 16)))
 
 
 class EditValueScreen(ModalScreen[Optional[str]]):
@@ -915,9 +928,7 @@ class EditValueScreen(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         param = self.param
         span = (
-            f"{param.minimum}..{param.maximum}"
-            if param.kind == "num"
-            else f"text, up to {param.size} characters"
+            _display_range(param) if param.kind == "num" else f"text, up to {param.size} characters"
         )
         with Vertical(id="edit-box"):
             yield Label(f"[b]{param.name}[/b]  ({param.group})")
@@ -1783,15 +1794,55 @@ class S3kedApp(App):
         """
         self.notify_status("reading catalog...")
         self._load_catalog()
+        # The catalog is programs and samples. The multi is a separate read
+        # and was left showing whatever it had when the pane opened, so `r`
+        # did not refresh the content of the window it was pressed in.
+        if self._multi_showing:
+            self._refresh_multi()
         if self._disk_read:
             self._read_disk_worker()
 
+    def _refresh_multi(self) -> None:
+        """Re-read the multi in place, keeping the cursor where it was.
+
+        Not a reopen: `_show_multi_pane` would jump back to the file header
+        and lose the part being looked at, which is the opposite of what a
+        refresh is for.
+        """
+        table = self.query_one("#multi-parts", DataTable)
+        row = min(table.cursor_row, _MULTI_PARTS)
+        self._fill_multi_list()
+        self.scan_multi_parts()
+        table.move_cursor(row=row)
+        self._load_multi_row(row)
+
     def action_disk(self) -> None:
-        """Show the disk browser, reading the volume list off the disk.
+        """Show the disk browser, or close it. Reads the volume list on open.
 
         Deliberately not part of the startup catalog. It is 7 round trips and
         about 1.2 s for a full disk, and a machine with no disk attached would
         make that a failure on every launch rather than on request.
+
+        A TOGGLE, not a one-way door: this was `_show_disk_pane(True)` and the
+        only way out was Escape, whose binding is `show=False` -- so nothing
+        on screen said it closed the pane, and the key that opened it did
+        nothing when pressed again. `M` has always been a toggle; this now is
+        too, and the two read the same way.
+        """
+        if self._disk_showing:
+            self._show_disk_pane(False)
+            self.notify_status("")
+            return
+        self._open_disk()
+
+    def _open_disk(self) -> None:
+        """Show the disk browser and read it. NOT a toggle.
+
+        Kept separate from `action_disk` because two workers end by
+        re-reading the listing -- the partition stepper and a device/drive
+        change -- and call this. Routing them through the toggle closed the
+        pane they were supposed to update, which is how `]` came to leave
+        the title reading HARD-:A.
         """
         self._show_disk_pane(True)
         self.notify_status("reading the disk…")
@@ -1932,7 +1983,7 @@ class S3kedApp(App):
         except Exception as exc:
             self.call_from_thread(self.notify_status, f"partition: {exc}")
             return
-        self.call_from_thread(self.action_disk)
+        self.call_from_thread(self._open_disk)
 
     def action_integrity(self) -> None:
         """Which zones name a sample the machine does not hold.
@@ -2163,7 +2214,7 @@ class S3kedApp(App):
                 self.notify_status, f"{what}: asked for {value}, machine reads {got}"
             )
             return
-        self.call_from_thread(self.action_disk)
+        self.call_from_thread(self._open_disk)
 
     def action_boards(self) -> None:
         """Declare which expansion boards this machine has. Saved to config.
@@ -3117,7 +3168,7 @@ class S3kedApp(App):
         if not isinstance(channel, int):
             self.notify_status("this part has no channel to send on")
             return
-        if channel == 255:
+        if channel == 256:  # stored 255; the header is in display space
             # OMNI answers on every channel, so there is no single one to
             # address. Picking one would be guessing which other part also
             # answers there; refuse and let the person choose.
@@ -3126,7 +3177,10 @@ class S3kedApp(App):
                 refused=True,
             )
             return
-        channel = min(channel, 15)  # the panel clamps above 15 to "Ch 16"
+        # Display 1-16 -> wire 0-15. The panel clamps a stored value above
+        # 15 to Ch 16, so 17..255 display clamps with it rather than being
+        # sent as a status byte above 0xCF.
+        wire = min(max(channel, 1), 16) - 1
         part = self._param_context[1]
         current = str(self._param_values.get("PRNAME", "") or "").strip()
         try:
@@ -3137,7 +3191,7 @@ class S3kedApp(App):
         def chosen(index: Optional[int]) -> None:
             if index is None:
                 return
-            self._send_part_program(part, channel, index, names[index])
+            self._send_part_program(part, wire, index, names[index])
 
         self.push_screen(_ChoiceScreen(f"Program for part {part + 1}", names, here), chosen)
 
@@ -3223,7 +3277,7 @@ class S3kedApp(App):
 
         value = current + delta
         outside = _distance_to_range(param, current) > 0
-        if not param.minimum <= value <= param.maximum:
+        if _distance_to_range(param, value) > 0:
             # A value already OUTSIDE the declared range is not hypothetical.
             # The machine does not validate every field -- `V_LOUD` stores
             # +50 while saturating at +20 (scales.py) -- and the panel can
@@ -3248,10 +3302,12 @@ class S3kedApp(App):
             # escape hatch above existed for two months without ever firing.
             # Snap to the boundary instead: one press rescues the value,
             # which is what "walk it back" was for.
-            value = min(max(value, param.minimum), param.maximum)
+            low = param.minimum + param.display_offset
+            high = param.maximum + param.display_offset
+            value = min(max(value, low), high)
             self.notify_status(
                 f"{param.name} was {p.describe_value(param, current)}, "
-                f"outside {param.minimum}..{param.maximum} -- "
+                f"outside {_display_range(param)} -- "
                 f"moved to {p.describe_value(param, value)}"
             )
 
@@ -3380,6 +3436,17 @@ class S3kedApp(App):
         # silently landed on keygroup 0 -- the same silent wrong-target write
         # the log bug produced, by a different route.
         self._show_params(param.region, header, index, keygroup)
+        # The multi list is a second view of the same part. A channel edit
+        # updated the pane and left the list showing the old number, so the
+        # two disagreed on the screen whose whole job is which part is on
+        # which channel. Refreshed from the re-read header, not from `new`,
+        # so the row says what the machine says.
+        if param.region == "multipart" and self._multi_showing:
+            self.set_multi_part(
+                index,
+                str(header.get("PRNAME", "") or ""),
+                str(header.get("PMCHAN", "")),
+            )
         self._refresh_write_badge()
         self.notify_status(f"{param.name} = {p.describe_value(param, new)}")
         if nudge is None:
@@ -4096,6 +4163,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     channels=(channel,) if channel is not None else (0,),
                     config_path=args.config or b.DEFAULT_CONFIG_PATH,
                     scan=bool(args.scan),
+                    # A sweep probes every output port with its own timeout,
+                    # and on a studio box that is tens of seconds. Without a
+                    # line per port the terminal looks hung until the TUI
+                    # starts -- which is exactly what `--scan` used to do.
+                    # Same wording as `s3kcli`, on stderr, because stdout
+                    # belongs to the TUI.
+                    on_try=lambda name: print(f"  probing {name}...", file=sys.stderr),
                 )
         except Exception as exc:
             sys.exit(f"error: {exc}")

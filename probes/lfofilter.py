@@ -148,6 +148,16 @@ def coherent(series, hop, target_hz):
     return 2.0 * amp, 2.0 * spec[keep][k], float(freqs[keep][k])
 
 
+def _wire_channel(value):
+    """PMCHAN is DISPLAY space (1-16, OMNI 256); a status byte wants 0-15.
+
+    The field carries display_offset=1 (RESOLUTION_NOTES §267's convention),
+    so `get_parameter` returns the panel's number. Feeding it straight into
+    `0x90 | value` would put channel 16 on poly-aftertouch.
+    """
+    return 0 if value >= 16 else value - 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--program", type=int, default=0, help="RPLIST index")
@@ -268,7 +278,7 @@ def main():
         print("\nSNAPSHOT: " + ", ".join("%s=%s" % (n, v) for (_, n), v in snap.items()))
 
         if chan is None:
-            chan = br.get_parameter(("program", "PMCHAN"), args.program)
+            chan = _wire_channel(br.get_parameter(("program", "PMCHAN"), args.program))
         # RAW, for the same reason as pandepgate: PRGNUM carries
         # display_offset=1 (§267) and select_program_number wants the stored
         # 0-based number, not the one the panel shows.

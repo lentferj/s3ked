@@ -88,6 +88,16 @@ PREPARE = (
 )
 
 
+def _wire_channel(value):
+    """PMCHAN is DISPLAY space (1-16, OMNI 256); a status byte wants 0-15.
+
+    The field carries display_offset=1 (RESOLUTION_NOTES §267's convention),
+    so `get_parameter` returns the panel's number. Feeding it straight into
+    `0x90 | value` would put channel 16 on poly-aftertouch.
+    """
+    return 0 if value >= 16 else value - 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--program", type=int, default=2)
@@ -166,7 +176,7 @@ def main():
         print("\nSNAPSHOT %s" % {n: v for (_, n), v in snap.items()}, flush=True)
 
         prgnum = br.get_header_bytes("program", args.program, 15, 1)[0]
-        chan = br.get_parameter(("program", "PMCHAN"), args.program)
+        chan = _wire_channel(br.get_parameter(("program", "PMCHAN"), args.program))
         out = rtmidi.MidiOut()
         out.open_port(
             [k for k, n in enumerate(out.get_ports()) if "M4U XT" in n and "MIDI 1" in n][0]

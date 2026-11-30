@@ -4251,7 +4251,7 @@ def test_a_value_outside_its_declared_range_can_be_walked_back():
     from s3ked.app import _distance_to_range
 
     class Param:
-        minimum, maximum = 0, 12
+        minimum, maximum, display_offset = 0, 12, 0
 
     param = Param()
     assert _distance_to_range(param, 5) == 0
@@ -5104,10 +5104,12 @@ def test_the_multi_numbers_parts_and_channels_like_the_panel():
     """
     from s3ked.app import _multi_channel_label
 
-    assert _multi_channel_label(0) == "1"
-    assert _multi_channel_label(15) == "16"
-    assert _multi_channel_label(22) == "16", "the panel clamps; §134"
-    assert _multi_channel_label(255) == "OMNI"
+    # The header is DISPLAY space (PMCHAN carries display_offset=1), so the
+    # values here are the panel's: 1-16, with OMNI as 256.
+    assert _multi_channel_label(1) == "1"
+    assert _multi_channel_label(16) == "16"
+    assert _multi_channel_label(17) == "16", "the panel clamps; §134"
+    assert _multi_channel_label(256) == "OMNI"
     # A failed read is not a channel and must survive as itself.
     assert _multi_channel_label("") == ""
     assert _multi_channel_label("?") == "?"
@@ -5345,3 +5347,152 @@ async def test_the_part_program_pick_obeys_the_write_gate():
             await pilot.pause()
         assert not isinstance(app.screen, ChoiceScreen)
         assert "write gate" in app.last_status
+
+
+def test_the_editor_reports_the_sweep_it_is_doing(monkeypatch, capsys):
+    """Tens of seconds of silence reads as a hang.
+
+    `s3kcli --scan` has always printed a line per probed port. The editor
+    never passed `on_try`, so `s3ked --scan` sat mute for the whole sweep --
+    one probe per port, each with its own timeout -- and then opened the TUI
+    as if nothing had happened.
+    """
+    from s3k import bridge as bridge_mod
+    from s3ked import app as app_mod
+
+    seen = {}
+
+    def fake_autodetect(cls, **kwargs):
+        seen.update(kwargs)
+        # Stop before the TUI is built; the reported kwargs are the subject.
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(bridge_mod.S3kBridge, "autodetect", classmethod(fake_autodetect))
+    with pytest.raises(SystemExit):
+        app_mod.main(["--scan"])
+
+    assert seen.get("scan") is True, seen
+    on_try = seen.get("on_try")
+    assert callable(on_try), seen
+    on_try("Some Port 1")
+    assert "probing Some Port 1" in capsys.readouterr().err
+
+
+async def _multi_part_one(app, pilot):
+    """Open the Multi and put the parameter cursor on part 1."""
+    from textual.widgets import DataTable
+
+    await pilot.press("M")
+    for _ in range(40):
+        await pilot.pause()
+    app.query_one("#multi-parts", DataTable).move_cursor(row=1)
+    for _ in range(40):
+        await pilot.pause()
+    return app.query_one("#parameters", DataTable)
+
+
+async def test_a_channel_edit_is_numbered_and_shown_the_way_the_panel_does():
+    """Type 5, and the machine gets Ch 5 -- not Ch 6.
+
+    PMCHAN is 0-based in the register and 1-based on the panel, so the edit
+    takes the panel's number and stores one less. The pane and the list must
+    both then say "5", which is what the device says; a pane showing the
+    register byte would read one below the machine.
+    """
+    from s3k import params as p
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        table = await _multi_part_one(app, pilot)
+        row = next(i for i, prm in enumerate(app._param_rows) if prm.name == "PMCHAN")
+        table.move_cursor(row=row)
+        await pilot.press("e")
+        await pilot.pause()
+        app.screen.query_one("#edit-input").value = "5"
+        await pilot.press("enter")
+        for _ in range(40):
+            await pilot.pause()
+
+        assert app._param_values["PMCHAN"] == 5, app._param_values["PMCHAN"]
+        cell = str(app.query_one("#multi-parts").get_row("part0")[3]).strip()
+        assert cell == "5", cell
+        stored = app.bridge.get_header_bytes(
+            "multipart", 0, p.lookup(("multipart", "PMCHAN")).offset, 1
+        )[0]
+        assert stored == 4, f"device would show Ch {stored + 1}"
+
+
+async def test_refresh_rereads_the_multi_it_is_showing():
+    """`r` re-read the catalog and left the multi stale.
+
+    The catalog is programs and samples; the multi is a separate read. A
+    refresh that does not refresh the window it was pressed in is the
+    surprising behaviour, which is how this got noticed.
+    """
+    from textual.widgets import DataTable
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await _multi_part_one(app, pilot)
+        before = str(app.query_one("#multi-parts", DataTable).get_row("part0")[2]).strip()
+
+        # Change part 1 behind the app's back, the way another editor or the
+        # panel would, then refresh.
+        app.bridge.set_parameter(("multipart", "PMCHAN"), 0, 4, keygroup=0)
+        await pilot.press("r")
+        for _ in range(60):
+            await pilot.pause()
+
+        cell = str(app.query_one("#multi-parts", DataTable).get_row("part0")[3]).strip()
+        assert cell == "4", (before, cell)
+
+
+async def test_the_disk_browser_closes_on_the_key_that_opened_it():
+    """`d` was one-way and Escape was the only way out, unshown in the footer."""
+    from textual.widgets import DataTable
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=False)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        for _ in range(40):
+            await pilot.pause()
+        assert app._disk_showing
+        assert app.query_one("#volumes", DataTable).display
+        assert not app.query_one("#parameters").display
+
+        await pilot.press("d")
+        for _ in range(40):
+            await pilot.pause()
+        assert not app._disk_showing
+        assert app.query_one("#parameters", DataTable).display
+        assert not app.query_one("#volumes").display
+
+
+async def test_escape_still_closes_the_disk_browser():
+    """The old route must keep working; the toggle is an addition."""
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=False)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        for _ in range(40):
+            await pilot.pause()
+        assert app._disk_showing
+        await pilot.press("escape")
+        for _ in range(40):
+            await pilot.pause()
+        assert not app._disk_showing

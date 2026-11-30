@@ -31,8 +31,7 @@ def test_no_two_parameters_overlap(region):
     for param in p.region_params(region):
         for byte in range(param.offset, param.end):
             assert byte not in occupied, (
-                f"{region} byte {byte} claimed by both "
-                f"{occupied[byte]} and {param.name}"
+                f"{region} byte {byte} claimed by both {occupied[byte]} and {param.name}"
             )
             occupied[byte] = param.name
 
@@ -42,9 +41,7 @@ def test_every_span_fits_the_header(region):
     size = p.region_size(region)
     for param in p.region_params(region):
         assert param.offset >= 0
-        assert param.end <= size, (
-            f"{param.name} runs to {param.end}, past the {size}-byte {region}"
-        )
+        assert param.end <= size, f"{param.name} runs to {param.end}, past the {size}-byte {region}"
 
 
 @pytest.mark.parametrize("region", p.REGIONS)
@@ -123,9 +120,9 @@ def test_ranges_are_ordered():
 
 def test_every_group_is_dotted_under_its_region():
     for param in p._PARAMS:
-        assert param.group == param.region or param.group.startswith(
-            param.region + "."
-        ), f"{param.name} has group {param.group} in region {param.region}"
+        assert param.group == param.region or param.group.startswith(param.region + "."), (
+            f"{param.name} has group {param.group} in region {param.region}"
+        )
 
 
 def test_enumerated_values_lie_within_the_range():
@@ -133,10 +130,12 @@ def test_enumerated_values_lie_within_the_range():
         if not param.values:
             continue
         for value in param.values:
-            assert param.minimum <= value <= param.maximum, (
-                f"{param.name} enumerates {value}, outside "
-                f"{param.minimum}..{param.maximum}"
-            )
+            # `values` is keyed on DISPLAY values, so the span it must lie in
+            # is the displayed one -- PMCHAN's OMNI is 256 displayed, 255
+            # stored, and the register range is 0..255.
+            low = param.minimum + param.display_offset
+            high = param.maximum + param.display_offset
+            assert low <= value <= high, f"{param.name} enumerates {value}, outside {low}..{high}"
 
 
 # --- lookup -----------------------------------------------------------------
@@ -205,9 +204,7 @@ def test_region_params_rejects_unknown_region():
 def test_group_prefix_matching_collects_a_branch():
     zones = p.group_params("keygroup.zone")
     assert len(zones) == 56
-    assert {x.group for x in zones} == {
-        f"keygroup.zone.{n}" for n in (1, 2, 3, 4)
-    }
+    assert {x.group for x in zones} == {f"keygroup.zone.{n}" for n in (1, 2, 3, 4)}
 
 
 def test_group_prefix_does_not_leak_across_siblings():
@@ -294,15 +291,20 @@ def test_a_tuning_field_can_express_a_semitone():
     dormant table error into a refusal to write legal values -- exactly the
     "over-tight check is the worse bug" case.
     """
-    for region, name in (("keygroup", "KGTUNO"), ("program", "PTUNO"),
-                         ("keygroup", "VTUNO1"), ("keygroup", "VTUNO2"),
-                         ("keygroup", "VTUNO3"), ("keygroup", "VTUNO4")):
+    for region, name in (
+        ("keygroup", "KGTUNO"),
+        ("program", "PTUNO"),
+        ("keygroup", "VTUNO1"),
+        ("keygroup", "VTUNO2"),
+        ("keygroup", "VTUNO3"),
+        ("keygroup", "VTUNO4"),
+    ):
         param = p.lookup((region, name))
         assert param.size == 2
         assert param.minimum == -12800 and param.maximum == 12800
-        p.encode_field(param, 256)        # one semitone up
-        p.encode_field(param, -256)       # one semitone down
-        p.encode_field(param, 5120)       # +20 semitones, measured
+        p.encode_field(param, 256)  # one semitone up
+        p.encode_field(param, -256)  # one semitone down
+        p.encode_field(param, 5120)  # +20 semitones, measured
     assert p.encode_field(p.lookup(("keygroup", "KGTUNO")), 256) == b"\x00\x01"
     assert p.encode_field(p.lookup(("keygroup", "KGTUNO")), -256) == b"\x00\xff"
 
@@ -323,7 +325,8 @@ def test_no_multi_byte_field_declares_a_single_byte_range():
         assert param.maximum > 255, (
             f"{param.name} is {param.size} bytes but declares a range that "
             f"fits in one -- check whether that is the document's DISPLAY "
-            f"range")
+            f"range"
+        )
 
 
 def test_encode_field_still_accepts_every_legal_value_of_every_field():
@@ -336,11 +339,10 @@ def test_encode_field_still_accepts_every_legal_value_of_every_field():
     for (region, name), param in p.PARAMETERS.items():
         if getattr(param, "kind", "") == "text" or not param.writable:
             continue
-        wrap = ((lambda v: [v] * param.elements) if param.is_array
-                else (lambda v: v))
+        wrap = (lambda v: [v] * param.elements) if param.is_array else (lambda v: v)
         for value in (param.minimum, param.maximum):
             p.encode_field(param, wrap(value + param.display_offset))
-        for key in (param.values or {}):
+        for key in param.values or {}:
             if isinstance(key, int):
                 p.encode_field(param, wrap(key))
 
@@ -376,9 +378,11 @@ def test_describe_value_uses_the_enumeration():
 
 
 def test_describe_value_uses_sentinels_outside_the_span():
-    # 255 = OMNI sits outside PMCHAN's 0..15 documented span; widening the
-    # maximum to admit it is deliberate.
-    assert p.describe_value(p.lookup("PMCHAN"), 255) == "OMNI"
+    # OMNI is stored as 255 and DISPLAYED as 256 (PMCHAN carries
+    # display_offset=1), and `values` is keyed on the displayed number.
+    # 255 displayed is stored 254, a plain channel the panel calls Ch 16.
+    assert p.describe_value(p.lookup("PMCHAN"), 256) == "OMNI"
+    assert p.describe_value(p.lookup("PMCHAN"), 255) == "255"
 
 
 def test_describe_value_appends_units():
@@ -493,6 +497,10 @@ def test_only_fields_seen_on_the_panel_carry_a_display_offset():
     FX1-FX4: panel "38 CLEAR DETUNE" against byte 37, and panel "1 REVERB EQ 1"
     against byte 0 -- two points in one photograph (§216).
 
+    PMCHAN: §134's note records the panel showing a stored 22 as "Ch 16",
+    and 2026-11-30 a stored 5 read as "Ch 6" on the panel -- so the panel is
+    1-based and the register 0-based, like PRGNUM.
+
     PRGNUM: the §265 disc stores 120..124 and the panel showed 121..125,
     confirmed three ways -- the bytes in the card image, a SysEx read of the
     resident program, and Jan reading the machine's screen (§267). §91 had
@@ -505,7 +513,15 @@ def test_only_fields_seen_on_the_panel_carry_a_display_offset():
     from the spec, which is what the spec is silent about.
     """
     offsets = {x.name for x in p._PARAMS if x.display_offset}
-    assert offsets == {"POLYPH", "FX1", "FX2", "FX3", "FX4", "PRGNUM"}, offsets
+    assert offsets == {
+        "POLYPH",
+        "FX1",
+        "FX2",
+        "FX3",
+        "FX4",
+        "PRGNUM",
+        "PMCHAN",
+    }, offsets
 
 
 def test_the_fx_fields_render_the_numbers_the_panel_showed():
@@ -608,10 +624,9 @@ def test_the_optional_filter_board_fields_are_marked_as_optional():
     matrix (§50, §63, §64). The board supplies the second filter that envelope
     3 can also target -- not the envelope.
     """
-    documented = {"FLT2GAIN", "FLT2MODE", "FLT2Q", "TONEFREQ", "TONESLOP",
-                  "FIL2FR", "K_FRQ2"} | {f"ENV3{s}" for s in
-                                         ("R1", "L1", "R2", "L2", "R3", "L3",
-                                          "R4", "L4")}
+    documented = {"FLT2GAIN", "FLT2MODE", "FLT2Q", "TONEFREQ", "TONESLOP", "FIL2FR", "K_FRQ2"} | {
+        f"ENV3{s}" for s in ("R1", "L1", "R2", "L2", "R3", "L3", "R4", "L4")
+    }
     marked = {x.name for x in p._PARAMS if x.models and "IB304F" in x.models}
     assert marked == documented, marked ^ documented
 
@@ -628,18 +643,22 @@ def test_envelope_3_is_documented_against_the_board_but_not_gated_by_it():
     This pins the distinction so the flag cannot come back quietly.
     """
     gated = {x.name for x in p._PARAMS if getattr(x, "requires", "")}
-    assert gated == {"FLT2GAIN", "FLT2MODE", "FLT2Q", "TONEFREQ", "TONESLOP",
-                     "FIL2FR", "K_FRQ2"}, gated
+    assert gated == {"FLT2GAIN", "FLT2MODE", "FLT2Q", "TONEFREQ", "TONESLOP", "FIL2FR", "K_FRQ2"}, (
+        gated
+    )
 
     for stage in ("R1", "L1", "R2", "L2", "R3", "L3", "R4", "L4"):
         param = p.lookup(("keygroup", f"ENV3{stage}"))
         assert not getattr(param, "requires", ""), (
-            f"ENV3{stage} declares a board it does not need -- see §87")
+            f"ENV3{stage} declares a board it does not need -- see §87"
+        )
         assert "IB304F" in (param.models or ""), (
-            f"ENV3{stage} lost the note explaining why it is NOT gated")
+            f"ENV3{stage} lost the note explaining why it is NOT gated"
+        )
 
 
 # --- TEMPER is twelve values, not one --------------------------------------
+
 
 def test_temper_is_twelve_independent_signed_bytes():
     param = p.lookup(("program", "TEMPER"))
@@ -697,7 +716,6 @@ def test_the_array_shape_is_declared_consistently():
         assert param.element_size * param.elements == param.size, param.name
 
 
-
 def test_nothing_that_ships_imports_numpy():
     """The editor's dependencies are textual and python-rtmidi. That is all.
 
@@ -707,6 +725,7 @@ def test_nothing_that_ships_imports_numpy():
     either, and this keeps that true by accident-proofing it.
     """
     import pathlib
+
     root = pathlib.Path(__file__).resolve().parent.parent
     offenders = []
     for pkg in ("s3k", "s3ked"):
@@ -741,17 +760,16 @@ def test_no_text_file_is_opened_without_an_explicit_encoding():
             # A call can span lines, so look at the next few for the keyword
             # -- this test found two genuine cases that a single-line grep
             # had missed for exactly that reason.
-            window = " ".join(lines[number - 1:number + 3])
+            window = " ".join(lines[number - 1 : number + 3])
             if "encoding=" in window or "noqa: encoding" in line:
                 continue
             if re.search(r'\bopen\([^)]*["\'][rwa]b["\']', line):
-                continue            # binary
+                continue  # binary
             if re.search(r"\bwave\.open\(", line):
-                continue            # binary by definition
+                continue  # binary by definition
             if re.search(r"\b(read_text|write_text)\(", line):
                 offenders.append(f"{path.relative_to(root)}:{number}: {line.strip()}")
             elif re.search(r"(?<!\.)\bopen\(", line) and "def " not in line:
                 offenders.append(f"{path.relative_to(root)}:{number}: {line.strip()}")
 
-    assert not offenders, "text I/O without an explicit encoding:\n" + "\n".join(
-        offenders)
+    assert not offenders, "text I/O without an explicit encoding:\n" + "\n".join(offenders)

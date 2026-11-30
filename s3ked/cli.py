@@ -313,7 +313,11 @@ def _cmd_params(_bridge, args) -> None:
                 str(param.offset),
                 param.name,
                 param.group,
-                f"{param.minimum}..{param.maximum}" if param.kind == "num" else param.kind,
+                # The range a caller may TYPE, which is the displayed one:
+                # PMCHAN stores 0..255 and takes 1..256.
+                f"{param.minimum + param.display_offset}..{param.maximum + param.display_offset}"
+                if param.kind == "num"
+                else param.kind,
                 param.unit or "",
             ]
         )

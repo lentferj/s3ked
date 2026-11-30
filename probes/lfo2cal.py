@@ -27,6 +27,17 @@ from jcap import Capture
 from pandepgate import coherent_swing_db
 from s3kconnect import connect
 
+
+def _wire_channel(value):
+    """PMCHAN is DISPLAY space (1-16, OMNI 256); a status byte wants 0-15.
+
+    The field carries display_offset=1 (RESOLUTION_NOTES §267's convention),
+    so `get_parameter` returns the panel's number. Feeding it straight into
+    `0x90 | value` would put channel 16 on poly-aftertouch.
+    """
+    return 0 if value >= 16 else value - 1
+
+
 SRC = ("system:capture_13", "system:capture_14")
 HOP, SKIP, HOLD, NOTE = 0.010, 0.60, 12.0, 36  # LONOTE=HINOTE=36 on this disc
 br = connect()
@@ -50,7 +61,7 @@ for i, nm in enumerate(names):
             i=i,
             nm=nm,
             prg=br.get_header_bytes("program", i, 15, 1)[0],
-            ch=p("PMCHAN"),
+            ch=_wire_channel(p("PMCHAN")),
             dep=p("PANDEP"),
             rat=p("PANRAT"),
             asrc=p("MODSAMP3"),
