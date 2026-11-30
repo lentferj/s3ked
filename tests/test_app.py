@@ -5240,3 +5240,108 @@ async def test_delete_sample_refuses_a_name_it_cannot_resolve_uniquely():
         app._confirm_destructive("delete_sample", 0)
         assert not fired, "a MISSING row must not reach the worker"
         assert "not resident" in app.last_status
+
+
+# --- choosing a multi part's program ---------------------------------------
+# `PRNAME` is a report, not a control (§232/§233: writing it stores the name
+# and leaves the part silent), so the pick list sends a PROGRAM CHANGE on the
+# part's own channel instead. These pin the three things that could go wrong:
+# the gate, the sender, and the claim that the name followed.
+
+
+def test_the_demo_honours_a_program_change_on_a_parts_channel():
+    """The demo is the only place the send can be proved end to end."""
+    from s3ked.demo import DemoBridge
+
+    bridge = DemoBridge()
+    before = str(bridge.get_header("multipart", 0).get("PRNAME", "")).strip()
+    bridge.send_program_change(0, 1)
+    after = str(bridge.get_header("multipart", 0).get("PRNAME", "")).strip()
+    assert after != before, (before, after)
+
+
+async def test_editing_a_part_name_offers_the_programs_not_a_text_box():
+    """`e` on `PRNAME` opens the family's choice list."""
+    from textual.widgets import DataTable
+    from vinsynlib.ui.modals import ChoiceScreen
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(40):
+            await pilot.pause()
+        app.query_one("#multi-parts", DataTable).move_cursor(row=1)  # part 1
+        for _ in range(40):
+            await pilot.pause()
+        params = app.query_one("#parameters", DataTable)
+        row = next(i for i, prm in enumerate(app._param_rows) if prm.name == "PRNAME")
+        params.move_cursor(row=row)
+        await pilot.press("e")
+        for _ in range(20):
+            await pilot.pause()
+        assert isinstance(app.screen, ChoiceScreen), type(app.screen)
+
+
+async def test_choosing_a_program_sends_it_and_the_part_reports_it():
+    """Pick the next program; the part's row must show what the machine says."""
+    from textual.widgets import DataTable
+    from vinsynlib.ui.modals import ChoiceScreen
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(40):
+            await pilot.pause()
+        app.query_one("#multi-parts", DataTable).move_cursor(row=1)
+        for _ in range(40):
+            await pilot.pause()
+        params = app.query_one("#parameters", DataTable)
+        row = next(i for i, prm in enumerate(app._param_rows) if prm.name == "PRNAME")
+        params.move_cursor(row=row)
+        await pilot.press("e")
+        for _ in range(20):
+            await pilot.pause()
+        assert isinstance(app.screen, ChoiceScreen)
+        await pilot.press("down")
+        await pilot.press("enter")
+        for _ in range(40):
+            await pilot.pause()
+        names = [n.strip() for n in app._programs]
+        cell = str(app.query_one("#multi-parts", DataTable).get_row("part0")[2]).strip()
+        assert cell in names
+        assert cell != names[0], "the first program was chosen, so nothing moved"
+
+
+async def test_the_part_program_pick_obeys_the_write_gate():
+    """Locked: no list opens, and the status says why."""
+    from textual.widgets import DataTable
+    from vinsynlib.ui.modals import ChoiceScreen
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=False)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(40):
+            await pilot.pause()
+        app.query_one("#multi-parts", DataTable).move_cursor(row=1)
+        for _ in range(40):
+            await pilot.pause()
+        params = app.query_one("#parameters", DataTable)
+        row = next(i for i, prm in enumerate(app._param_rows) if prm.name == "PRNAME")
+        params.move_cursor(row=row)
+        await pilot.press("e")
+        for _ in range(20):
+            await pilot.pause()
+        assert not isinstance(app.screen, ChoiceScreen)
+        assert "write gate" in app.last_status

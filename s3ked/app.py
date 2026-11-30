@@ -64,6 +64,7 @@ from vinsynlib.cli import add_common_arguments, make_parser, validate_common
 from vinsynlib.keys import legend_from_bindings as _legend_from_bindings
 from vinsynlib.keys import wrap_blocks as _wrap_blocks
 from vinsynlib.ui.hints import KeyHints as _KeyHints
+from vinsynlib.ui.modals import ChoiceScreen as _ChoiceScreen
 
 from s3k import messages as m
 from s3k import params as p
@@ -3067,6 +3068,15 @@ class S3kedApp(App):
         if param is None:
             self.notify_status("no parameter selected")
             return
+        # A multi part's program name is not editable text. The field REPORTS
+        # the assignment and does not control it -- writing a resident name
+        # stores it byte-exact and leaves the part silent (§232/§233) -- so a
+        # text prompt here would accept a name and change nothing. The route
+        # that works is a program change on the part's own channel, and this
+        # is the one place that can offer it: pick by name, send, re-read.
+        if param.region == "multipart" and param.name == "PRNAME":
+            self._pick_part_program()
+            return
         if not param.writable:
             why = "read-only" if param.readonly else "an internal block address"
             self.notify_status(f"{param.name} is {why}", refused=True)
@@ -3081,6 +3091,96 @@ class S3kedApp(App):
                 self._write_param(param, current, value)
 
         self.push_screen(EditValueScreen(param, current), apply)
+
+    # -- choosing a multi part's program ------------------------------------
+
+    def _pick_part_program(self) -> None:
+        """`e` on a part's `PRNAME`: choose from the resident programs by name.
+
+        **This sends a program change**, which is a write, so it asks the
+        gate before opening a list that would otherwise refuse at the end.
+
+        `PRNAME` itself is not written. §233 measured that writing it stores
+        the name and leaves the part silent, so the name is a report of what
+        the machine resolved, not a control. A list that appeared to set it
+        would be the "accepts a value which has no effect" failure the
+        field's `readonly` flag exists to prevent.
+        """
+        if not self.allow_write:
+            self.notify_status("write gate is locked — press w to arm it", refused=True)
+            return
+        names = [n.strip() for n in self._programs]
+        if not names:
+            self.notify_status("no resident programs to choose from", refused=True)
+            return
+        channel = self._param_values.get("PMCHAN")
+        if not isinstance(channel, int):
+            self.notify_status("this part has no channel to send on")
+            return
+        if channel == 255:
+            # OMNI answers on every channel, so there is no single one to
+            # address. Picking one would be guessing which other part also
+            # answers there; refuse and let the person choose.
+            self.notify_status(
+                "this part is OMNI — give it one channel before choosing a program",
+                refused=True,
+            )
+            return
+        channel = min(channel, 15)  # the panel clamps above 15 to "Ch 16"
+        part = self._param_context[1]
+        current = str(self._param_values.get("PRNAME", "") or "").strip()
+        try:
+            here = names.index(current)
+        except ValueError:
+            here = 0
+
+        def chosen(index: Optional[int]) -> None:
+            if index is None:
+                return
+            self._send_part_program(part, channel, index, names[index])
+
+        self.push_screen(_ChoiceScreen(f"Program for part {part + 1}", names, here), chosen)
+
+    def _send_part_program(self, part: int, channel: int, number: int, expected: str) -> None:
+        self.notify_status(
+            f"part {part + 1}: sending program change {number} on channel {channel + 1}…"
+        )
+        self._send_part_program_worker(part, channel, number, expected)
+
+    @work(thread=True)
+    def _send_part_program_worker(
+        self, part: int, channel: int, number: int, expected: str
+    ) -> None:
+        try:
+            with self._bridge_lock:
+                self.bridge.send_program_change(channel, number)
+                header = self.bridge.get_header("multipart", part)
+        except Exception as exc:
+            self.call_from_thread(self.notify_status, f"program change: {exc}", refused=True)
+            return
+        self.call_from_thread(self._after_part_program, part, header, expected)
+
+    def _after_part_program(self, part: int, header, expected: str) -> None:
+        """Show what the part reports now, and say whether it followed.
+
+        This is the check §233 did not make. That disc proved *writing
+        `PRNAME`* changes nothing; it did not prove a program change works.
+        So the pick is reported as the machine's answer, not as the pick:
+        if the name did not follow, the status says so rather than showing a
+        row that looks changed.
+        """
+        name = str(header.get("PRNAME", "") or "").strip()
+        self.set_multi_part(part, name, str(header.get("PMCHAN", "")))
+        if name == expected.strip():
+            self.notify_status(f"part {part + 1}: {name}")
+        else:
+            self.notify_status(
+                f"part {part + 1} still reports {name!r} — the program change was "
+                f"sent, but the name did not follow",
+                refused=True,
+            )
+        if self._param_context[:2] == ("multipart", part):
+            self._load_multi_row(part + 1)
 
     def action_nudge_up(self) -> None:
         self._nudge(+1)

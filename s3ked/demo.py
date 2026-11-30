@@ -302,6 +302,34 @@ class DemoBridge:
         self._program_number = number
         return number
 
+    def send_program_change(self, channel: int, number: int) -> None:
+        """Give the program to a part that answers on *channel*.
+
+        The demo has one part per channel (`PMCHAN` = part index), which is
+        enough to prove the TUI path end to end. It updates `PRNAME` the way
+        the machine is expected to, so the re-read after the change has
+        something honest to compare against -- but this is the demo agreeing
+        with the code, not the machine agreeing with either. The hardware
+        confirmation is a rig test, not this.
+        """
+        if not 0 <= channel <= 15:
+            raise ValueError(f"MIDI channel {channel} is outside 0-15")
+        if not 0 <= number <= self._PRGNUM_MAX_SELECT:
+            raise ValueError(f"program number {number} is outside range")
+        if not self._multi_parts:
+            raise DemoError("no parts in memory")
+        name = self._programs[number % len(self._programs)]
+        pmchan = p.lookup(("multipart", "PMCHAN"))
+        touched = [
+            part
+            for part in self._multi_parts
+            if p.decode_field(pmchan, part[pmchan.offset : pmchan.end]) == channel
+        ]
+        if not touched:
+            raise DemoError(f"no part answers on channel {channel}")
+        for part in touched:
+            self._write_named(part, "multipart", "PRNAME", name)
+
     def item_cursor(self, *, timeout: Optional[float] = None) -> int:
         return getattr(self, "_item_cursor", 0)
 

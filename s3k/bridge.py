@@ -1642,6 +1642,31 @@ class S3kBridge:
             self._MISC_PROGRAM_NUMBER, number, "selecting the program number", timeout=timeout
         )
 
+    def send_program_change(self, channel: int, number: int) -> None:
+        """Send a Program Change on *channel*. **This writes.**
+
+        Channel-voice, not SysEx, and it is how a multi part's program is
+        actually chosen. Writing the part's `PRNAME` was measured to store
+        the name and change nothing about what sounds (§232/§233); the
+        documented route is a program change on the part's own channel, and
+        until now this bridge had no channel-voice sender at all.
+
+        ``channel`` and ``number`` are 0-based, matching `PMCHAN` and
+        `PRGNUM`; the panel shows both one higher. No bank select: this
+        family selects from the resident volume by program number, and the
+        MSB/LSB pair rxved sends is a Roland convention with no register
+        here.
+
+        The write gate is the CALLER's, deliberately: this is the primitive,
+        and it is two bytes on a channel the machine acts on immediately.
+        `s3ked/app.py` refuses it while the gate is locked.
+        """
+        if not 0 <= channel <= 15:
+            raise ValueError(f"MIDI channel {channel} is outside 0-15")
+        if not 0 <= number <= self._PRGNUM_MAX:
+            raise ValueError(f"program number {number} is outside 0-{self._PRGNUM_MAX}")
+        self.out.send_message([0xC0 | channel, number])
+
     def item_cursor(self, *, timeout: Optional[float] = None) -> int:
         """Which directory entry the panel is highlighting, 0-based."""
         return self._misc_word(self._MISC_ITEM_CURSOR, timeout=timeout)
