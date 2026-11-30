@@ -466,6 +466,8 @@ silently wrong one.
 - [§273](#273--the-release-scanner-died-on-a-codepage-wearing-the-exit-code-of-a-result-2026-09-27) — The release scanner died on a codepage, wearing the exit code of a result (2026-09-27)
 - [§274](#274--relse1-below-45-is-measurable-after-all-and-158s-reason-for-stopping-was-wrong-2026-10-02) — `RELSE1` below 45 is measurable after all, and §158's reason for stopping was wrong (2026-10-02)
 - [§275](#275--a-looped-sample-plays-its-predecessor-and-sdzero-bounded-the-rule-2026-08-18) — A looped sample plays its predecessor, and SDZERO bounded the rule (2026-08-18)
+- [§276](#276--what-the-panels-f6-init-writes-into-a-multi-slot-2026-11-30) — What the panel's `F6 INIT` writes into a multi slot (2026-11-30)
+- [§277](#277--the-multipart-output-is-the-programs-encoding-and-the-panel-clamps-8-10-to-7-2026-11-30) — The multipart `OUTPUT` is the program's encoding, and the panel clamps 8-10 to 7 (2026-11-30)
 
 ---
 ## §1 — Protocol survey: what this family has, and what it does not (resolved, 2026-08-08)
@@ -29478,3 +29480,116 @@ loop should peak at 1.000. It plays the right *region* and cannot be shown to
 repeat it. Recorded as an open oddity rather than explained: it was 23:15, this
 was the eleventh claim in play, and the previous four anomalies explained at that
 hour were all wrong.
+
+## §276 — What the panel's `F6 INIT` writes into a multi slot (2026-11-30)
+
+The protocol has no init command. `F6 INIT` is a firmware routine reached
+from the front panel, so an editor cannot ask the machine to do it and has to
+write the result. That result was recorded nowhere, which is why this section
+exists.
+
+Method: every field of one multi part was set away from its default, all
+sixteen parts were dumped with `s3kcli header multipart N`, `F6 INIT` was
+pressed once on that slot, and the same sixteen were dumped again.
+
+**Only the target part changed. The other fifteen were byte-identical.**
+
+| field | value written |
+| --- | --- |
+| `PRNAME` | blank — twelve `0x0A`, the device's SPACE character, not zeros |
+| `PMCHAN` | the slot's own channel: part 1 -> Ch 1, part 2 -> Ch 2 |
+| `PRIORT` | `norm` |
+| `PLAYLO` | 24 (C0) |
+| `PLAYHI` | 127 (G8) |
+| `OUTPUT` | 255 |
+| `STEREO` | 99 |
+| `PANPOS` | 0 |
+| `VOSCL` | 50 |
+| `TRANSPOSE` | 0 |
+| `PFXCHAN` | `OFF` |
+| `PFXSLEV` | 25 |
+| `PTUNOCM` | 0 |
+
+### `PMCHAN` is the part number, and that is not a neutral clear
+
+INIT does not leave the channel unassigned. It gives the slot its own number,
+which is also its channel: part 1 came back on Ch 1, part 2 on Ch 2.
+**Two observations, consistent with `part index + 1`, not a sweep of all
+sixteen** -- recorded as the rule because the two points agree, and flagged
+here because a third slot would settle it.
+
+The consequence is real rather than cosmetic: a slot cleared from an editor
+takes a channel another part may already answer on, and then both sound.
+`s3ked`'s `I` says so in its confirmation rather than leaving it to be
+discovered.
+
+### What this is not
+
+It is not a delete. The part still exists, with a blank name and these
+settings; `DELP`/`DELK`/`DELS` are different operations and this is none of
+them. It also does not touch the multi file header (`MULTINAME`, `FX1`-`FX4`),
+which is a separate structure with its own section.
+
+### The captures
+
+`~/temp/s3ked-logs/multi-init/` holds `before.txt`, `after1.txt` (a slot that
+held only a programme), `before2.txt`, `after2.txt` (every field changed) and
+`NOTES.md`. The first experiment is worth keeping: a slot differing from INIT
+in one field showed exactly one change, which is what makes the second
+experiment's thirteen believable.
+
+## §277 — The multipart `OUTPUT` is the program's encoding, and the panel clamps 8-10 to 7 (2026-11-30)
+
+`multipart.OUTPUT` (offset 22) was carried for months as a field that
+*pointed at* the program header's meanings. The source document leaves its
+Range field blank -- the OCR reads `"Rsngs:"` -- so the range in
+`s3k/params.py` was inherited from `program.OUTPUT`, and its note said to
+look there. Nothing had checked whether a part's field means the same thing.
+
+It does, for the values a part can take. Every value the front panel offers
+was set on one part and the whole multi was dumped:
+
+| panel value | byte |
+| --- | --- |
+| OFF | 255 |
+| 1 to 8 | 0 to 7 |
+
+The part's panel offers **no FX, RVB or R+F** -- the program page's `8`, `9`
+and `10`. A part routes to effects through `PFXCHAN` instead, which carries
+`FX1`-`FX4` and `RV3`/`RV4`. So a part's `OUTPUT` is individual-output
+assignment only.
+
+### The clamp lands in the register
+
+Writing `8`, `9` or `10` to a part and reading back gave two different
+answers depending on what the machine was displaying:
+
+| panel showing | write 8 | write 9 | write 10 |
+| --- | --- | --- | --- |
+| that part's multi page | 7 | 7 | 7 |
+| the SINGLE screen | 8 | 9 | 10 |
+
+The register holds `8`-`10` when nothing is looking. When the panel displays
+the part, the machine **writes the clamp back**: the byte reads 7 at every
+delay from 0 to 2.5 s after the write.
+
+**And the two halves then disagree, in the opposite direction from §134.** A
+part was left on `8` with the panel on another screen, and the register read
+`8`. Opening that part's page showed `8` **on the LCD** while a SysEx read of
+the same field returned `7`. So the display is showing the value it opened
+with, and the register holds the clamped one. §134's `PMCHAN` is the mirror:
+there the register kept what was written (`22`) and only the display said
+"Ch 16". Both are "clamped in use"; which half is corrected differs.
+
+So the usable set for a part is `0`-`7` and `255`. `8`-`10` are values the
+register can be made to hold and that a part cannot be left on.
+
+### What the table now says
+
+`values={255: "off"}` so a cleared part reads `off` rather than `255`, as the
+program field does, and the note records the measurement rather than a
+pointer to another field. The declared range stays `0..255`: it describes
+what the register holds, and 255 is a legal stored value.
+
+The captures are in `~/temp/s3ked-logs/multi-init/` (`multi-output.txt`,
+`NOTES.md`).

@@ -892,6 +892,27 @@ class MenuScreen(ModalScreen[Optional[int]]):
 #: last valid part.
 _MULTI_PARTS = 16
 
+#: What the panel's `F6 INIT` writes into a multi slot, measured 2026-11-30
+#: (RESOLUTION_NOTES §276): every field changed first, one INIT, then a
+#: diff of all sixteen parts. Only the target part changed, and it came back
+#: as this table. `PMCHAN` is per-slot and is filled in by the action --
+#: INIT gives the slot its own channel, which is a real consequence, not a
+#: neutral clear.
+_MULTI_INIT = {
+    "PRNAME": "",  # 12 spaces in the device's charset, not zeros
+    "PRIORT": 1,  # norm
+    "PLAYLO": 24,  # C0
+    "PLAYHI": 127,  # G8
+    "OUTPUT": 255,
+    "STEREO": 99,
+    "PANPOS": 0,
+    "VOSCL": 50,
+    "TRANSPOSE": 0,
+    "PFXCHAN": 0,  # OFF
+    "PFXSLEV": 25,
+    "PTUNOCM": 0,
+}
+
 
 def _multi_channel_label(value) -> str:
     """A part's MIDI channel as the machine's panel shows it.
@@ -1251,6 +1272,7 @@ class S3kedApp(App):
         Binding("h", "history", "History"),
         Binding("m", "master", "Master"),
         Binding("M", "multi", "Multi"),
+        Binding("I", "init_multi_part", "Init part"),
         Binding("d", "disk", "Read disk"),
         Binding("[", "partition_prev", "Prev partition", show=False),
         Binding("]", "partition_next", "Next partition", show=False),
@@ -3162,12 +3184,41 @@ class S3kedApp(App):
             self.notify_status("write gate is locked — press w to arm it", refused=True)
             return
         current = self._param_values.get(param.name)
+        # A field with named values is a CHOICE, not a number to translate.
+        # The siblings all pick from a list for these, and it is the only
+        # reading of `OUTPUT` that does not make the user hold `1-8` and
+        # `0-7` in their head at once.
+        if param.kind == "num" and param.values and len(param.values) > 1:
+            self._pick_named_value(param, current)
+            return
 
         def apply(value: Optional[str]) -> None:
             if value is not None:
                 self._write_param(param, current, value)
 
         self.push_screen(EditValueScreen(param, current), apply)
+
+    def _pick_named_value(self, param, current) -> None:
+        """`e` on a field with named values: choose one, write it.
+
+        The list is the parameter's own `values`, in value order, so the
+        label is the machine's wording rather than the register's number.
+        A current value outside the map (the register can hold one, §277)
+        selects the first entry rather than inventing a position.
+        """
+        choices = sorted(param.values.items())
+        labels = [name for _value, name in choices]
+        try:
+            here = [value for value, _name in choices].index(current)
+        except ValueError:
+            here = 0
+
+        def chosen(index: Optional[int]) -> None:
+            if index is None:
+                return
+            self._write_param(param, current, str(choices[index][0]))
+
+        self.push_screen(_ChoiceScreen(f"{param.name} ({param.group})", labels, here), chosen)
 
     # -- choosing a multi part's program ------------------------------------
 
@@ -3621,6 +3672,73 @@ class S3kedApp(App):
         nudge handling all work here unchanged.
         """
         self._show_multi_pane(not self._multi_showing)
+
+    def action_init_multi_part(self) -> None:
+        """`I`: clear the selected part to the panel's `F6 INIT` state.
+
+        The protocol has no init command, so this writes what the panel's
+        INIT was measured to write (§276). **It is not a neutral clear:**
+        INIT gives the slot its own channel (part 1 -> Ch 1, part 2 -> Ch 2),
+        and another part may already answer there. The confirmation says so
+        rather than letting it be discovered later.
+        """
+        if not self._multi_showing:
+            self.notify_status("press M for the multi first", refused=True)
+            return
+        if not self.allow_write:
+            self.notify_status("write gate is locked — press w to arm it", refused=True)
+            return
+        row = self.query_one("#multi-parts", DataTable).cursor_row
+        if row <= 0:
+            self.notify_status("select a part, not the file header", refused=True)
+            return
+        part = row - 1
+        channel = part + 1
+        self.push_screen(
+            ConfirmScreen(
+                f"Clear part {part + 1} to the panel's INIT state?\n"
+                f"Its settings are lost, and it takes channel {channel} — "
+                f"which another part may already use."
+            ),
+            lambda ok: self._init_multi_part(part) if ok else None,
+        )
+
+    def _init_multi_part(self, part: int) -> None:
+        self.notify_status(f"clearing part {part + 1}…")
+        self._init_multi_part_worker(part)
+
+    @work(thread=True)
+    def _init_multi_part_worker(self, part: int) -> None:
+        values = dict(_MULTI_INIT)
+        values["PMCHAN"] = part + 1  # the panel's number; the register is 0-based
+        try:
+            with self._bridge_lock:
+                for name, value in values.items():
+                    param = p.lookup(("multipart", name))
+                    # set_header_bytes, not set_parameter: PRNAME is
+                    # `readonly` here because writing it cannot SELECT a
+                    # program (§233). INIT writes it anyway, and blanking the
+                    # name is the point of the clear.
+                    self.bridge.set_header_bytes(
+                        "multipart",
+                        part,
+                        param.offset,
+                        p.encode_field(param, value),
+                        selector=1,
+                    )
+                header = self.bridge.get_header("multipart", part)
+        except Exception as exc:
+            self.call_from_thread(self.notify_status, f"init part {part + 1}: {exc}", refused=True)
+            return
+        self.call_from_thread(self._after_init_multi_part, part, header)
+
+    def _after_init_multi_part(self, part: int, header) -> None:
+        self.set_multi_part(
+            part, str(header.get("PRNAME", "") or ""), str(header.get("PMCHAN", ""))
+        )
+        if self._param_context[:2] == ("multipart", part):
+            self._load_multi_row(part + 1)
+        self.notify_status(f"part {part + 1}: cleared, channel {header.get('PMCHAN')}")
 
     def _show_multi_pane(self, showing: bool) -> None:
         """Swap the left column between the program panes and the multi."""

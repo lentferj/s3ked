@@ -773,3 +773,27 @@ def test_no_text_file_is_opened_without_an_explicit_encoding():
                 offenders.append(f"{path.relative_to(root)}:{number}: {line.strip()}")
 
     assert not offenders, "text I/O without an explicit encoding:\n" + "\n".join(offenders)
+
+
+def test_the_multipart_output_shares_the_program_encoding():
+    """MEASURED 2026-11-30 (§277): every panel value was set and dumped.
+
+    The part's panel offers OFF and 1-8 -- no FX/RVB/R+F -- and the register
+    takes 0-7 for outputs 1-8 with 255 for OFF, the program header's encoding.
+    """
+    q = p.lookup(("multipart", "OUTPUT"))
+    assert q.values[255] == "off"
+    assert q.values[0] == "output 1"
+    for byte in range(8):
+        assert p.decode_field(q, bytes([byte])) == byte
+    assert p.describe_value(q, 255) == "off"
+
+
+def test_the_multipart_output_names_its_outputs():
+    """The panel says 1-8; the register holds 0-7. The table says both."""
+    q = p.lookup(("multipart", "OUTPUT"))
+    assert q.values[0] == "output 1"
+    assert q.values[7] == "output 8"
+    assert q.values[255] == "off"
+    assert p.describe_value(q, 2) == "output 3"
+    assert p.describe_value(q, 255) == "off"

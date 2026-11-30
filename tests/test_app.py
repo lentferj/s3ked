@@ -169,7 +169,7 @@ async def test_edit_opens_a_modal_once_armed():
     app = await _app(allow_write=True)
     async with app.run_test() as pilot:
         assert await _settled(pilot, app)
-        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PRIORT")
+        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PANPOS")
         app.query_one("#parameters", DataTable).move_cursor(row=row)
         await pilot.press("e")
         await pilot.pause()
@@ -180,7 +180,7 @@ async def test_editing_writes_through_and_repaints():
     app = await _app(allow_write=True)
     async with app.run_test() as pilot:
         assert await _settled(pilot, app)
-        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PRIORT")
+        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PANPOS")
         app.query_one("#parameters", DataTable).move_cursor(row=row)
         await pilot.press("e")
         await pilot.pause()
@@ -188,10 +188,10 @@ async def test_editing_writes_through_and_repaints():
         await pilot.press("enter")
         for _ in range(30):
             await pilot.pause()
-            if "PRIORT" in app.last_status:
+            if "PANPOS" in app.last_status:
                 break
-        assert app.last_status == "PRIORT = hold"
-        assert app.bridge.get_parameter("PRIORT", 0) == 3
+        assert app.last_status.startswith("PANPOS = 3"), app.last_status
+        assert app.bridge.get_parameter("PANPOS", 0) == 3
 
 
 async def test_a_rename_updates_the_catalog():
@@ -256,7 +256,7 @@ async def test_undo_restores_the_previous_value():
     app = await _app(allow_write=True)
     async with app.run_test() as pilot:
         assert await _settled(pilot, app)
-        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PRIORT")
+        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PANPOS")
         app.query_one("#parameters", DataTable).move_cursor(row=row)
         await pilot.press("e")
         await pilot.pause()
@@ -266,13 +266,13 @@ async def test_undo_restores_the_previous_value():
             await pilot.pause()
             if app._undo:
                 break
-        assert app.bridge.get_parameter("PRIORT", 0) == 3
+        assert app.bridge.get_parameter("PANPOS", 0) == 3
         await pilot.press("z")
         for _ in range(30):
             await pilot.pause()
-            if app.bridge.get_parameter("PRIORT", 0) == 1:
+            if app.bridge.get_parameter("PANPOS", 0) == 0:
                 break
-        assert app.bridge.get_parameter("PRIORT", 0) == 1
+        assert app.bridge.get_parameter("PANPOS", 0) == 0
 
 
 async def test_undo_with_nothing_to_undo():
@@ -311,7 +311,7 @@ async def test_pending_change_count_is_in_the_subtitle():
     app = await _app(allow_write=True)
     async with app.run_test() as pilot:
         assert await _settled(pilot, app)
-        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PRIORT")
+        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PANPOS")
         app.query_one("#parameters", DataTable).move_cursor(row=row)
         await pilot.press("e")
         await pilot.pause()
@@ -436,7 +436,7 @@ async def test_a_delete_clears_the_undo_log():
     app = await _app(allow_write=True)
     async with app.run_test() as pilot:
         assert await _settled(pilot, app)
-        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PRIORT")
+        row = next(i for i, x in enumerate(app._param_rows) if x.name == "PANPOS")
         app.query_one("#parameters", DataTable).move_cursor(row=row)
         await pilot.press("e")
         await pilot.pause()
@@ -524,7 +524,7 @@ async def test_every_shown_binding_has_a_description():
     [
         ("catalog", (), False, None, "Programs"),
         ("write-gate", ("w",), False, None, "write ARMED"),
-        ("edit", ("w", "e"), False, "PRIORT", "range:"),
+        ("edit", ("w", "e"), False, "PANPOS", "range:"),
         ("master", ("m",), True, None, "Destructive operations"),
     ],
 )
@@ -4961,12 +4961,30 @@ async def _drive_multi_round_trip(sections):
             for i, prm in enumerate(list(app._param_rows)):
                 if not prm.writable:
                     continue
-                tgt = target_for(prm, section, i, app._param_values.get(prm.name))
                 ptab.move_cursor(row=i)
                 await pilot.press("e")
                 await settle(pilot)
-                app.screen.query_one("#edit-input", Input).value = str(tgt)
-                await pilot.press("enter")
+                if prm.kind == "num" and prm.values and len(prm.values) > 1:
+                    # A named field is a CHOICE now: take the next entry
+                    # after the current one, which is always a different
+                    # value and therefore a real write.
+                    choices = sorted(prm.values.items())
+                    here = next(
+                        (
+                            j
+                            for j, (value, _name) in enumerate(choices)
+                            if value == app._param_values.get(prm.name)
+                        ),
+                        0,
+                    )
+                    pick = (here + 1) % len(choices)
+                    tgt = choices[pick][0]
+                    app.screen.query_one("#choice-table", DataTable).move_cursor(row=pick)
+                    await pilot.press("enter")
+                else:
+                    tgt = target_for(prm, section, i, app._param_values.get(prm.name))
+                    app.screen.query_one("#edit-input", Input).value = str(tgt)
+                    await pilot.press("enter")
                 await settle(pilot)
                 got = app._param_values.get(prm.name)
                 assert got == tgt, (section, prm.name, tgt, got)
@@ -5590,3 +5608,141 @@ async def test_the_channel_editor_speaks_panel_numbers():
     # and a note quoting the register reads as a second, contradictory rule.
     assert "0 to 15" not in text, text
     assert "REGISTER" not in text, text
+
+
+# --- the panel's F6 INIT ---------------------------------------------------
+# Measured 2026-11-30 (§276): every field of one part changed, one INIT, then
+# a diff of all sixteen parts. Only the target changed, and it came back as
+# this table. The values are the panel's, which is what the app writes.
+
+
+def test_the_init_table_is_what_the_panel_wrote():
+    from s3ked.app import _MULTI_INIT
+
+    assert _MULTI_INIT == {
+        "PRNAME": "",  # 12 x 0x0A in the device's charset, not zeros
+        "PRIORT": 1,  # norm
+        "PLAYLO": 24,  # C0
+        "PLAYHI": 127,  # G8
+        "OUTPUT": 255,
+        "STEREO": 99,
+        "PANPOS": 0,
+        "VOSCL": 50,
+        "TRANSPOSE": 0,
+        "PFXCHAN": 0,  # OFF
+        "PFXSLEV": 25,
+        "PTUNOCM": 0,
+    }
+
+
+async def test_init_is_behind_the_write_gate():
+    from s3ked.app import S3kedApp, ConfirmScreen
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=False)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(30):
+            await pilot.pause()
+        app.query_one("#multi-parts").move_cursor(row=2)
+        await pilot.press("I")
+        for _ in range(20):
+            await pilot.pause()
+        assert not isinstance(app.screen, ConfirmScreen)
+        assert "write gate" in app.last_status
+
+
+async def test_init_asks_first_and_yes_clears_only_that_part():
+    from s3ked.app import ConfirmScreen, S3kedApp, _MULTI_INIT
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(30):
+            await pilot.pause()
+        before_other = dict(app.bridge.get_header("multipart", 0))
+
+        app.query_one("#multi-parts").move_cursor(row=2)  # panel PART 2
+        await pilot.press("I")
+        for _ in range(20):
+            await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen), type(app.screen)
+
+        await pilot.press("y")
+        for _ in range(60):
+            await pilot.pause()
+
+        header = app.bridge.get_header("multipart", 1)
+        for name, value in _MULTI_INIT.items():
+            assert header[name] == value, (name, header[name], value)
+        assert header["PMCHAN"] == 2, "the slot takes its own channel"
+        assert dict(app.bridge.get_header("multipart", 0)) == before_other, (
+            "INIT touched another part"
+        )
+
+
+async def test_init_cancelled_changes_nothing():
+    from s3ked.app import ConfirmScreen, S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(30):
+            await pilot.pause()
+        before = dict(app.bridge.get_header("multipart", 1))
+
+        app.query_one("#multi-parts").move_cursor(row=2)
+        await pilot.press("I")
+        for _ in range(20):
+            await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen)
+        await pilot.press("n")
+        for _ in range(40):
+            await pilot.pause()
+
+        assert dict(app.bridge.get_header("multipart", 1)) == before
+
+
+async def test_editing_a_named_value_offers_a_choice_list():
+    """Known values are a selection, not a number to translate.
+
+    The multipart OUTPUT is the case that prompted it: the panel says 1-8,
+    the register holds 0-7, and a number box makes the user keep both in
+    their head.
+    """
+    from textual.widgets import DataTable
+    from vinsynlib.ui.modals import ChoiceScreen
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("M")
+        for _ in range(40):
+            await pilot.pause()
+        app.query_one("#multi-parts", DataTable).move_cursor(row=1)
+        for _ in range(40):
+            await pilot.pause()
+        table = app.query_one("#parameters", DataTable)
+        row = next(i for i, prm in enumerate(app._param_rows) if prm.name == "OUTPUT")
+        table.move_cursor(row=row)
+        await pilot.press("e")
+        for _ in range(20):
+            await pilot.pause()
+        assert isinstance(app.screen, ChoiceScreen), type(app.screen)
+
+        # "output 3" is the third entry and stores 2.
+        app.screen.query_one(DataTable).move_cursor(row=2)
+        await pilot.press("enter")
+        for _ in range(40):
+            await pilot.pause()
+
+        assert app.bridge.get_header("multipart", 0)["OUTPUT"] == 2
+        assert "output 3" in app.last_status, app.last_status

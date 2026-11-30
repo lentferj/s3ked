@@ -3316,10 +3316,34 @@ _PARAMS: List[Parameter] = [
         "multipart.output",
         0,
         255,
+        values={
+            0: "output 1",
+            1: "output 2",
+            2: "output 3",
+            3: "output 4",
+            4: "output 5",
+            5: "output 6",
+            6: "output 7",
+            7: "output 8",
+            255: "off",
+        },
         models="S2000/S3000XL/S3200XL",
         desc="Individual output routing",
-        notes='the source leaves this Range field blank (OCR reads "Rsngs:"); '
-        "see the program header's OUTPUT for the model-dependent meanings",
+        notes="MEASURED 2026-11-30: the part's panel offers OFF and 1-8, and "
+        "the register takes 0-7 for outputs 1-8 and 255 for OFF -- the "
+        "program header's encoding. There is NO FX/RVB/R+F option for a "
+        "part; a part routes to effects through PFXCHAN. The source document "
+        'leaves this Range field blank (OCR reads "Rsngs:"), so the range '
+        "here was inherited from the program header until it was measured. "
+        "The register ACCEPTS 8-10 while nothing is displaying the part, but "
+        "the machine CLAMPS the stored byte to 7 when the panel shows that "
+        "part's page -- the read-back confirms it is a write-back. The LCD "
+        "can still SHOW the unclamped value at that point (8 was displayed "
+        "while the register read 7), which is the mirror of PMCHAN (§134): "
+        "there the register keeps what was written and the display clamps. "
+        "So 8-10 are not values a part can be left on, and "
+        "the declared 0..255 describes what the register holds, not what the "
+        "machine acts on.",
     ),
     _p(
         "multipart",
