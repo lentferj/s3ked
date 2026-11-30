@@ -4779,7 +4779,7 @@ async def test_a_multi_part_exposes_the_send_level_the_program_header_does_not()
         for _ in range(40):
             await pilot.pause()
         title = str(app.query_one("#param-title", Static).render())
-        assert "multi part 0" in title
+        assert "multi part 1" in title  # row 1 is part index 0; the panel calls it 1
         names = {r.name for r in app._param_rows}
         assert {"PFXCHAN", "PFXSLEV"} <= names, names
 
@@ -4822,7 +4822,7 @@ async def test_a_catalog_reload_restores_the_pane_instead_of_relabelling_it():
         title = str(app.query_one("#param-title", Static).render())
         # whatever it settles on, the three must agree with each other
         if region == "multipart":
-            assert "multi part 15" in title, title
+            assert "multi part 16" in title, title
             assert "PTUNOCM" in shown and "PRIDENT" not in shown, sorted(shown)[:6]
         else:
             assert "multi part" not in title, title
@@ -5088,7 +5088,29 @@ async def test_the_multi_chooser_names_the_program_on_each_part():
         assert table.row_count == 17, table.row_count
         filled = [table.get_row_at(r) for r in range(1, 17)]
         assert all(str(row[2]).strip() not in ("", "…") for row in filled), filled[:3]
-        assert [str(row[3]) for row in filled] == [str(i) for i in range(16)]
+        assert [str(row[3]) for row in filled] == [str(i) for i in range(1, 17)]
+        assert [str(row[1]) for row in filled] == [f"part {i}" for i in range(1, 17)]
+
+
+def test_the_multi_numbers_parts_and_channels_like_the_panel():
+    """The panel is 1-based; the register is 0-based.
+
+    §134's note on `PMCHAN` records the same convention as `PRGNUM`:
+    the register holds 0..15, the panel calls them 1..16, 255 is OMNI, and
+    a stored value above 15 is CLAMPED to "Ch 16" on the panel while the
+    register keeps it. A multi list numbered from zero would be one below
+    the machine standing in front of the user, which is the whole reason
+    `display_offset` exists for `PRGNUM`.
+    """
+    from s3ked.app import _multi_channel_label
+
+    assert _multi_channel_label(0) == "1"
+    assert _multi_channel_label(15) == "16"
+    assert _multi_channel_label(22) == "16", "the panel clamps; §134"
+    assert _multi_channel_label(255) == "OMNI"
+    # A failed read is not a channel and must survive as itself.
+    assert _multi_channel_label("") == ""
+    assert _multi_channel_label("?") == "?"
 
 
 async def test_a_part_index_past_the_end_reports_instead_of_showing_stale_data():

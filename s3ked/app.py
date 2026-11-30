@@ -879,6 +879,28 @@ class MenuScreen(ModalScreen[Optional[int]]):
 _MULTI_PARTS = 16
 
 
+def _multi_channel_label(value) -> str:
+    """A part's MIDI channel as the machine's panel shows it.
+
+    `PMCHAN` is 0-based in the register and 1-based on the panel, the same
+    convention as `PRGNUM`, keygroups, FX slots, volume and V-curve. 255 is
+    OMNI, and §134's note on the field records that the panel CLAMPS
+    anything above 15 to "Ch 16" while the register stores it verbatim --
+    so this clamps too rather than printing a number the panel would never
+    show.
+
+    A failed read arrives as "" or "?" and is passed through untouched;
+    those mean "unknown", which is not a channel.
+    """
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number == 255:
+        return "OMNI"
+    return str(min(number, 15) + 1)
+
+
 class EditValueScreen(ModalScreen[Optional[str]]):
     """Prompt for a new parameter value."""
 
@@ -3444,7 +3466,13 @@ class S3kedApp(App):
             for part in range(_MULTI_PARTS):
                 # "…" is "not read yet", which a blank would not distinguish
                 # from a part with no program on it.
-                table.add_row(str(part), f"part {part}", "…", "", key=f"part{part}")
+                #
+                # 1-BASED, like the panel: the register's part 0 is the
+                # panel's part 1, and a list that numbers them differently
+                # from the machine in front of the user is the bug this
+                # numbering exists to avoid. The ROW KEY stays 0-based --
+                # `part{part}` is the wire index, not a label.
+                table.add_row(str(part + 1), f"part {part + 1}", "…", "", key=f"part{part}")
         finally:
             self._multi_refilling = False
 
@@ -3460,14 +3488,14 @@ class S3kedApp(App):
         table = self.query_one("#multi-parts", DataTable)
         try:
             table.update_cell(f"part{part}", self._multi_cols[2], name or "—")
-            table.update_cell(f"part{part}", self._multi_cols[3], chan)
+            table.update_cell(f"part{part}", self._multi_cols[3], _multi_channel_label(chan))
         except Exception:
             pass  # the row is gone, which is not worth an error
 
     def _load_multi_row(self, row: int) -> None:
         region, index = ("multi", 0) if row <= 0 else ("multipart", row - 1)
         self.notify_status(
-            f"reading {region} {index}…"
+            f"reading part {index + 1}…"
             if region == "multipart"
             else "reading the multi file header…"
         )
@@ -3510,7 +3538,7 @@ class S3kedApp(App):
             title = "Parameters — multi file header"
         else:
             name = str(header.get("PRNAME", "") or "").strip()
-            title = f"Parameters — multi part {index}"
+            title = f"Parameters — multi part {index + 1}"
             if name:
                 title += f" ({name})"
         self.query_one("#param-title", Static).update(title)
