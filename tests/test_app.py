@@ -5746,3 +5746,35 @@ async def test_editing_a_named_value_offers_a_choice_list():
 
         assert app.bridge.get_header("multipart", 0)["OUTPUT"] == 2
         assert "output 3" in app.last_status, app.last_status
+
+
+async def test_r_refreshes_the_scsi_dialog():
+    """`r` means the same thing in every window: re-read what is showing.
+
+    The app's binding never reaches a modal -- the active screen's bindings
+    are the ones considered -- so the dialog carries the key and forwards it.
+    Without this, changing the source on the machine left the dialog stale
+    with no key to fix it.
+    """
+    from textual.widgets import Label
+
+    from s3ked.app import SourceScreen, S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        for _ in range(30):
+            await pilot.pause()
+        assert isinstance(app.screen, SourceScreen)
+
+        # Change the machine behind the dialog's back, as the panel would.
+        app.bridge.select_drive(3)
+        await pilot.press("r")
+        for _ in range(40):
+            await pilot.pause()
+
+        assert isinstance(app.screen, SourceScreen), "r closed the dialog"
+        row = str(app.screen.query_one("#source-drive", Label).render())
+        assert "3" in row, row

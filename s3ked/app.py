@@ -561,7 +561,17 @@ class SourceScreen(ModalScreen[None]):
     beside it -- `byte[49]` still reads like a volume and still is not one.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        # The app's `r` never reaches a modal: the active screen's bindings
+        # are the ones considered. So the dialog carries the key and forwards
+        # it, which is what makes "refresh" mean the same thing in every
+        # window.
+        Binding("r", "refresh", "Refresh"),
+    ]
+
+    def action_refresh(self) -> None:
+        self.app.action_refresh()
 
     def __init__(self, source: Dict[str, int], device_types: Dict[int, str]) -> None:
         super().__init__()
@@ -1819,7 +1829,11 @@ class S3kedApp(App):
     # -- actions ------------------------------------------------------------
 
     def action_refresh(self) -> None:
-        """Re-read what is on screen.
+        """Re-read what is on screen. `r`, everywhere.
+
+        The reason to press it is the same in every window -- something
+        changed on the machine and the screen is now stale -- so which read
+        that means depends on what is showing, not on which key was pressed.
 
         The disk joins in only once `d` has read it. It is 7 round trips for
         a full disk and a machine with none attached fails the read, so
@@ -1828,6 +1842,12 @@ class S3kedApp(App):
         the pane is showing something, a refresh that leaves it stale is the
         surprising behaviour instead, which is how this got noticed.
         """
+        if isinstance(self.screen, SourceScreen):
+            # The SCSI/LOAD dialog: its own source rows and volume listing,
+            # not the catalog behind it.
+            self.notify_status("reading the load source...")
+            self._refresh_source_worker()
+            return
         self.notify_status("reading catalog...")
         self._load_catalog()
         # The catalog is programs and samples. The multi is a separate read
@@ -2151,6 +2171,18 @@ class S3kedApp(App):
                 self._open_disk()
 
         self.push_screen(SourceScreen(source, self.bridge.DEVICE_TYPES), closed)
+
+    @work(thread=True)
+    def _refresh_source_worker(self) -> None:
+        """Re-read the load source and its volumes for an open dialog."""
+        try:
+            with self._bridge_lock:
+                source = self.bridge.load_source()
+                volumes = self.bridge.volume_list()
+        except Exception as exc:
+            self.call_from_thread(self.notify_status, f"refresh: {exc}", refused=True)
+            return
+        self.call_from_thread(self._refresh_source_dialog, source, volumes)
 
     @work(thread=True)
     def _source_volumes_worker(self) -> None:
