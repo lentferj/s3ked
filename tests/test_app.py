@@ -5778,3 +5778,56 @@ async def test_r_refreshes_the_scsi_dialog():
         assert isinstance(app.screen, SourceScreen), "r closed the dialog"
         row = str(app.screen.query_one("#source-drive", Label).render())
         assert "3" in row, row
+
+
+async def test_the_disk_listing_shows_a_size_for_every_entry():
+    """A sample's memory, a program's own file -- never a bare 0.00.
+
+    The directory carries each entry's file size (bytes 17-20), so this
+    costs nothing to show. A program file is about a kilobyte, which is why
+    the formatter drops to KB rather than printing 0.00 MB.
+    """
+    from textual.widgets import DataTable
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=False)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        for _ in range(40):
+            await pilot.pause()
+        table = app.query_one("#volumes", DataTable)
+        rows = [table.get_row_at(i) for i in range(table.row_count)]
+        entries = [r for r in rows if str(r[0]) in ("prog", "samp")]
+        assert entries, rows
+        sizes = [str(r[2]) for r in entries]
+        assert all(s.endswith(("B", "KB", "MB")) for s in sizes), sizes
+        assert all(s != "—" for s in sizes), sizes
+
+
+async def test_a_single_program_load_does_not_claim_zero_megabytes():
+    """The samples a program names are on the disc, unreadable until loaded.
+
+    Summing the program's own zero audio words printed "0.00 MB?" -- a
+    number that is not the load's size and reads as "nothing".
+    """
+    from textual.widgets import Label
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        for _ in range(40):
+            await pilot.pause()
+        assert app._disk_entries[0].is_program
+        app._confirm_load(False, False, load_type=4, item=0)
+        for _ in range(30):
+            await pilot.pause()
+        text = " ".join(str(l.render()) for l in app.screen.query(Label))
+        assert "size unknown" in text, text
+        assert "0.00 MB" not in text, text

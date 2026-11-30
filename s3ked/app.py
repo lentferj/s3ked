@@ -396,6 +396,22 @@ def _distance_to_range(param, value: int) -> int:
     return max(param.minimum - stored, stored - param.maximum, 0)
 
 
+def _fmt_bytes(n: int) -> str:
+    """A size a person can read, and never `0.00` for something real.
+
+    A program file is about a kilobyte -- all header and keygroups -- so MB
+    with two decimals would print it as 0.00, which reads as "nothing" and
+    is the complaint this column exists to answer.
+    """
+    if n <= 0:
+        return "—"
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / 1024 / 1024:.2f} MB"
+
+
 def _display_range(param) -> str:
     """The declared range as the panel and the edit box number it."""
     return f"{param.minimum + param.display_offset}..{param.maximum + param.display_offset}"
@@ -1461,7 +1477,7 @@ class S3kedApp(App):
             ("programs", ("num", "name")),
             ("keygroups", ("kg", "range")),
             ("samples", ("sample", "status")),
-            ("volumes", ("vol", "name")),
+            ("volumes", ("vol", "name", "size")),
             ("parameters", ("off", "name", "value", "what")),
         ):
             table = self.query_one(f"#{table_id}", DataTable)
@@ -2662,21 +2678,57 @@ class S3kedApp(App):
             wanted = [self._disk_entries[item]]
         else:
             wanted = self._disk_entries
-        needed = sum(getattr(e, "audio_words", 0) for e in wanted)
-        mb = lambda w: f"{w * 2 / 1024 / 1024:.2f} MB"
+
+        def words(entry) -> int:
+            """Memory the entry itself takes, in 16-bit words.
+
+            A sample's audio for a sample. A program's own file -- header and
+            keygroups -- for a program, which is a kilobyte and not zero.
+            """
+            if getattr(entry, "is_sample", False):
+                return entry.audio_words
+            return entry.size_bytes // 2
+
+        # A program's samples are SEPARATE directory entries, and the file
+        # that names them is on the disc. The specification is explicit that
+        # there is no remote access to disk files, so the sample list cannot
+        # be read before the load. Summing the program's own zero audio words
+        # is what printed "0.00 MB?" and told the user nothing.
+        single_program = (
+            item is not None
+            and 0 <= item < len(self._disk_entries)
+            and self._disk_entries[item].is_program
+        )
+        unknown = single_program and load_type in (4, 7)  # these bring samples
+
+        needed = None if unknown else sum(words(e) for e in wanted)
+        mb = lambda w: _fmt_bytes(w * 2)  # words -> bytes, KB when small
         budget = self._total_words if clear_first else self._words_free
         # Unknown is neither "fits" nor "does not fit": treating it as fits
         # suppressed the over-budget warning whenever the status read had
         # failed, and claiming it does not fit would refuse loads blindly.
-        fits = None if budget is None else needed <= budget
+        fits = None if (budget is None or needed is None) else needed <= budget
 
         type_name = m.LOAD_TYPES.get(load_type, load_type)
-        headline = (
-            f"{type_name}: {len(wanted)} item(s), {mb(needed)}?"
-            if fits is not False
-            else f"{type_name}: {len(wanted)} item(s), {mb(needed)} — THIS DOES NOT FIT"
-        )
+        if unknown:
+            headline = (
+                f"{type_name}: {len(wanted)} item(s), size unknown — the "
+                f"samples it names are on the disc and cannot be counted "
+                f"before loading"
+            )
+        elif fits is not False:
+            headline = f"{type_name}: {len(wanted)} item(s), {mb(needed)}?"
+        else:
+            headline = f"{type_name}: {len(wanted)} item(s), {mb(needed)} — THIS DOES NOT FIT"
         detail = ""
+        if unknown:
+            detail += (
+                "\n\nA program's samples are separate directory entries, and "
+                "the list that names them is inside the program file on the "
+                "disc. There is no way to read that before loading, so the "
+                "space cannot be checked in advance. Loading the program "
+                "alone (Cursor Item only) is the way to see what it needs."
+            )
         if budget is None:
             detail += (
                 "\n\nMemory size unknown — the machine could not be "
@@ -3088,16 +3140,25 @@ class S3kedApp(App):
             # Which one the machine is actually pointing at. The title says
             # so too, but the mark is where the eye already is.
             here = " ◂" if volume.index == selected else ""
-            table.add_row(f"v{volume.index}", f"{volume.name}{here}")
+            table.add_row(f"v{volume.index}", f"{volume.name}{here}", "")
         # The rows below are a DIFFERENT list: the directory of whichever
         # volume the panel has selected, not more volumes. Concatenated with
         # no divider they read as volumes with odd numbering -- asked in live
         # use as "what are these entries below v8?".
         if entries:
-            table.add_row("", "── in the selected volume ──")
+            table.add_row("", "── in the selected volume ──", "")
         for entry in entries:
             kind = "prog" if getattr(entry, "is_program", False) else "samp"
-            table.add_row(f"{kind}", entry.name)
+            # A sample shows the memory it will take (its audio, not the
+            # 150-byte file header); a program shows its own file, which is
+            # header and keygroups. The samples a program NAMES are separate
+            # rows -- and cannot be attributed to it before it is loaded,
+            # because the reference list is inside the file on the disc.
+            if getattr(entry, "is_sample", False):
+                size = entry.audio_words * 2
+            else:
+                size = entry.size_bytes
+            table.add_row(f"{kind}", entry.name, _fmt_bytes(size))
 
         if was is not None:
             label, name, at = was
