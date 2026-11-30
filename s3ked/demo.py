@@ -194,9 +194,14 @@ class DemoBridge:
             self._keygroup_headers[index] = groups
 
         self._sample_headers: List[bytearray] = []
-        for name in self._samples:
+        for i, name in enumerate(self._samples):
             header = _blank_header("sample")
             self._write_named(header, "sample", "SHNAME", name)
+            # A length, because a sample with SLNGTH 0 makes every size the
+            # app computes read 0 bytes -- and the demo exists to be the
+            # thing those computations are tried against. Two to five
+            # seconds at 44.1 kHz, in 16-bit words.
+            self._write_named(header, "sample", "SLNGTH", 44100 * (2 + i % 4))
             self._sample_headers.append(header)
 
         # Multi mode: one file header plus 16 parts, as on the XL family.

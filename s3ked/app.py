@@ -1474,7 +1474,7 @@ class S3kedApp(App):
             self.query_one(f"#{widget_id}").display = False
         for table_id, columns in (
             ("multi-parts", ("", "section", "program", "ch")),
-            ("programs", ("num", "name")),
+            ("programs", ("num", "name", "data")),
             ("keygroups", ("kg", "range")),
             ("samples", ("sample", "status")),
             ("volumes", ("vol", "name", "size")),
@@ -1547,7 +1547,7 @@ class S3kedApp(App):
         try:
             table.clear()
             for index, name in enumerate(programs):
-                table.add_row(str(index), name)
+                table.add_row(str(index), name, "")
         finally:
             self._refilling = False
         # The #samples pane is the SELECTED PROGRAM's samples now, filled by
@@ -1573,10 +1573,13 @@ class S3kedApp(App):
             with self._bridge_lock:
                 header = self.bridge.get_header("program", index)
                 keygroups = self._read_keygroups(index, header)
+                footprint = self._program_footprint(keygroups)
         except Exception as exc:
             self.call_from_thread(self.notify_status, f"error: {exc}")
             return
-        self.call_from_thread(self._apply_program, index, header, keygroups, token, restore)
+        self.call_from_thread(
+            self._apply_program, index, header, keygroups, footprint, token, restore
+        )
 
     def _read_keygroups(self, program: int, header) -> List[dict]:
         """Each keygroup's key range and the samples its zones name.
@@ -1635,8 +1638,50 @@ class S3kedApp(App):
         """
         self._load_program_worker(index, self._claim_param_pane(), restore)
 
+    def _program_footprint(self, keygroups) -> Optional[tuple]:
+        """(words, sample count) of the samples this program references.
+
+        The references are already in `keygroups` -- `_read_keygroups` reads
+        all four zone names -- so this only resolves each unique name to the
+        resident sample and reads its `SLNGTH`, "number of data points",
+        which are 16-bit words. That is what the program's data occupies in
+        memory, and it can be known because the program is resident.
+
+        `None` if the sample list cannot be read; the row then keeps what it
+        had rather than showing a number that is not the answer.
+        """
+        try:
+            names: List[str] = []
+            for kg in keygroups or ():
+                for name in kg.get("samples", ()):
+                    if name not in names:
+                        names.append(name)
+            resident = [n.strip() for n in self.bridge.sample_list()]
+            at: Dict[str, int] = {}
+            for i, name in enumerate(resident):
+                at.setdefault(name, i)
+            slngth = p.lookup(("sample", "SLNGTH"))
+            words = 0
+            found = 0
+            for name in names:
+                i = at.get(name)
+                if i is None:
+                    continue  # named but not resident
+                raw = self.bridge.get_header_bytes("sample", i, slngth.offset, slngth.size)
+                words += int.from_bytes(bytes(raw), "little")
+                found += 1
+            return words, found
+        except Exception:
+            return None
+
     def _apply_program(
-        self, index: int, header: Dict[str, object], keygroups=None, token: int = 0, restore=None
+        self,
+        index: int,
+        header: Dict[str, object],
+        keygroups=None,
+        footprint=None,
+        token: int = 0,
+        restore=None,
     ) -> None:
         """Fill the keygroup pane and the samples-used pane for one program.
 
@@ -1658,6 +1703,19 @@ class S3kedApp(App):
         self._samples_keygroup = None
         if self._samples_scope == "keygroup":
             self._samples_scope = "program"
+
+        # The linked-data total for this program's row. Its own file size is
+        # not known for a resident program -- that came off a disc -- so the
+        # number is the samples it references, which is the part that
+        # occupies memory.
+        if footprint is not None:
+            words, count = footprint
+            try:
+                self.query_one("#programs", DataTable).update_cell_at(
+                    (index, 2), f"{_fmt_bytes(words * 2)} / {count} smp"
+                )
+            except Exception:
+                pass  # the row is gone; not worth an error
 
         table = self.query_one("#keygroups", DataTable)
         table.clear()
@@ -1991,7 +2049,7 @@ class S3kedApp(App):
         try:
             table.clear()
             for index, name in enumerate(self._programs):
-                table.add_row(str(index), name)
+                table.add_row(str(index), name, "")
             if self._programs:
                 table.move_cursor(row=row)
         finally:

@@ -5831,3 +5831,56 @@ async def test_a_single_program_load_does_not_claim_zero_megabytes():
         text = " ".join(str(l.render()) for l in app.screen.query(Label))
         assert "size unknown" in text, text
         assert "0.00 MB" not in text, text
+
+
+async def test_the_programs_pane_sizes_the_data_a_program_links():
+    """A resident program's references are readable, so this total is real.
+
+    The app already reads every keygroup's four zone names; the only extra
+    reads are each referenced sample's SLNGTH. The expected value here is
+    computed independently, from the demo's own headers.
+    """
+    from textual.widgets import DataTable
+
+    from s3k import messages as m
+    from s3k import params as p
+    from s3ked.app import S3kedApp, _fmt_bytes
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        table = app.query_one("#programs", DataTable)
+        table.move_cursor(row=1)
+        for _ in range(60):
+            await pilot.pause()
+        cell = str(table.get_row_at(1)[2])
+
+        # independent expected total
+        bridge = app.bridge
+        header = bridge.get_header("program", 1)
+        offsets = [
+            p.lookup(("keygroup", n)).offset for n in ("SNAME1", "SNAME2", "SNAME3", "SNAME4")
+        ]
+        names = []
+        for kg in range(int(header.get("GROUPS", 0) or 0)):
+            raw = bridge.get_header_bytes("keygroup", 1, 0, p.REGION_SIZES["keygroup"], selector=kg)
+            for off in offsets:
+                chunk = raw[off : off + m.NAME_LENGTH]
+                if any(chunk):
+                    nm = m.decode_name(list(chunk)).strip()
+                    if nm and nm not in names:
+                        names.append(nm)
+        resident = [n.strip() for n in bridge.sample_list()]
+        slngth = p.lookup(("sample", "SLNGTH"))
+        words = 0
+        for nm in names:
+            if nm in resident:
+                raw = bridge.get_header_bytes(
+                    "sample", resident.index(nm), slngth.offset, slngth.size
+                )
+                words += int.from_bytes(bytes(raw), "little")
+
+    assert words > 0, "the fixture needs a program that links samples"
+    assert cell.startswith(_fmt_bytes(words * 2)), (cell, _fmt_bytes(words * 2))
+    assert cell.endswith(f"/ {sum(1 for n in names if n in resident)} smp"), cell
