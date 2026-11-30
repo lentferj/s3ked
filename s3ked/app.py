@@ -2098,9 +2098,13 @@ class S3kedApp(App):
             # One disk re-read when the dialog closes, not one per keypress.
             # Each is seven round trips, and a user setting a drive and a
             # partition would otherwise pay for both before seeing either.
+            #
+            # `_open_disk`, NOT `action_disk`: the latter is a toggle, so
+            # closing the dialog after changing anything closed the disk
+            # browser the change was made to look at.
             if getattr(self, "_source_dirty", False):
                 self._source_dirty = False
-                self.action_disk()
+                self._open_disk()
 
         self.push_screen(SourceScreen(source, self.bridge.DEVICE_TYPES), closed)
 

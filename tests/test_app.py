@@ -5496,3 +5496,65 @@ async def test_escape_still_closes_the_disk_browser():
         for _ in range(40):
             await pilot.pause()
         assert not app._disk_showing
+
+
+async def test_a_bracket_in_the_load_dialog_stays_open_and_steps_once():
+    """`]` in the SCSI dialog: one partition, and the dialog stays up.
+
+    Reported from the rig: the first `]` looked like it closed the dialog and
+    the second moved the partition by two, which is what a keystroke handled
+    twice -- once by the screen and once by the app binding -- looks like.
+    """
+    from s3ked.app import SourceScreen, S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("s")
+        for _ in range(40):
+            await pilot.pause()
+        assert isinstance(app.screen, SourceScreen), type(app.screen)
+        before = app.bridge.load_source()["partition"]
+
+        await pilot.press("]")
+        for _ in range(40):
+            await pilot.pause()
+
+        assert isinstance(app.screen, SourceScreen), "the dialog closed on ]"
+        after = app.bridge.load_source()["partition"]
+        assert after == before + 1, (before, after)
+
+
+async def test_closing_the_source_dialog_leaves_the_disk_browser_open():
+    """It re-reads the listing; it must not close the pane being read.
+
+    The callback called `action_disk`, which became a toggle -- so setting a
+    partition and closing the dialog left no disk browser at all, which reads
+    as the load dialog dismissing itself.
+    """
+    from s3ked.app import SourceScreen, S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        for _ in range(30):
+            await pilot.pause()
+        assert app._disk_showing
+
+        await pilot.press("s")
+        for _ in range(30):
+            await pilot.pause()
+        assert isinstance(app.screen, SourceScreen)
+
+        await pilot.press("]")
+        for _ in range(30):
+            await pilot.pause()
+
+        await pilot.press("escape")
+        for _ in range(40):
+            await pilot.pause()
+
+        assert app._disk_showing, "the disk browser closed with the dialog"
