@@ -1362,6 +1362,9 @@ class S3kedApp(App):
         #: state, not a failure, and `r` only picks the disk up once there is
         #: something to pick up -- see action_refresh.
         self._disk_read = False
+        #: Bumped whenever the catalog is replaced, so a footprint scan can
+        #: stop instead of writing sizes into rows that now mean other programs.
+        self._footprint_token = 0
         #: Which of the two things the right column is showing.
         self._disk_showing = False
         #: The source pane `right` was pressed in, so Esc/`left` can go back.
@@ -1474,13 +1477,23 @@ class S3kedApp(App):
             self.query_one(f"#{widget_id}").display = False
         for table_id, columns in (
             ("multi-parts", ("", "section", "program", "ch")),
-            ("programs", ("num", "name", "data")),
+            ("programs", ("num", "name", "data", "smp")),
             ("keygroups", ("kg", "range")),
             ("samples", ("sample", "status")),
             ("volumes", ("vol", "name", "size")),
             ("parameters", ("off", "name", "value", "what")),
         ):
             table = self.query_one(f"#{table_id}", DataTable)
+            if table_id == "programs":
+                # Fixed widths for the two computed columns. Left to size
+                # themselves the name column takes the room and the size is
+                # clipped to its first characters -- "246.5 KB / 8 smp"
+                # showed as "246.", which reads as a number, not a size.
+                table.add_column("num", width=4)
+                table.add_column("name")
+                table.add_column("data", width=9)
+                table.add_column("smp", width=4)
+                continue
             table.add_columns(*columns)
         self._refresh_write_badge()
         self.action_refresh()
@@ -1547,9 +1560,15 @@ class S3kedApp(App):
         try:
             table.clear()
             for index, name in enumerate(programs):
-                table.add_row(str(index), name, "")
+                table.add_row(str(index), name, "", "")
         finally:
             self._refilling = False
+        # Fill every row's size in the background: the references live in
+        # each program's keygroups, so a row is blank until its turn. Doing
+        # it for the selected program alone left the rest empty until they
+        # were focused, which reads as "no data" rather than "not read yet".
+        self._footprint_token += 1
+        self.scan_program_footprints(self._footprint_token)
         # The #samples pane is the SELECTED PROGRAM's samples now, filled by
         # _fill_program_samples. The global resident list stays in
         # self._samples, which the integrity check and `u` both use.
@@ -1638,7 +1657,7 @@ class S3kedApp(App):
         """
         self._load_program_worker(index, self._claim_param_pane(), restore)
 
-    def _program_footprint(self, keygroups) -> Optional[tuple]:
+    def _program_footprint(self, keygroups, resident=None) -> Optional[tuple]:
         """(words, sample count) of the samples this program references.
 
         The references are already in `keygroups` -- `_read_keygroups` reads
@@ -1656,7 +1675,8 @@ class S3kedApp(App):
                 for name in kg.get("samples", ()):
                     if name not in names:
                         names.append(name)
-            resident = [n.strip() for n in self.bridge.sample_list()]
+            if resident is None:
+                resident = [n.strip() for n in self.bridge.sample_list()]
             at: Dict[str, int] = {}
             for i, name in enumerate(resident):
                 at.setdefault(name, i)
@@ -1673,6 +1693,44 @@ class S3kedApp(App):
             return words, found
         except Exception:
             return None
+
+    @work(thread=True)
+    def scan_program_footprints(self, token: int) -> None:
+        """Fill every program's size columns, one row at a time.
+
+        Each program's sample references live in its keygroups, so this is
+        the audit walk narrowed to sizes: one header read per program, one
+        per keygroup, one per referenced sample. Rows fill as each finishes
+        rather than all at the end, and the walk stops if the catalog is
+        replaced under it -- a size written into the wrong row is worse than
+        a blank one.
+        """
+        try:
+            with self._bridge_lock:
+                resident = [n.strip() for n in self.bridge.sample_list()]
+        except Exception:
+            return
+        for index in range(len(self._programs)):
+            if token != self._footprint_token:
+                return
+            try:
+                with self._bridge_lock:
+                    header = self.bridge.get_header("program", index)
+                    keygroups = self._read_keygroups(index, header)
+                    footprint = self._program_footprint(keygroups, resident)
+            except Exception:
+                continue
+            if footprint is not None:
+                self.call_from_thread(self._set_program_footprint, index, footprint)
+
+    def _set_program_footprint(self, index: int, footprint) -> None:
+        words, samples = footprint
+        try:
+            table = self.query_one("#programs", DataTable)
+            table.update_cell_at((index, 2), _fmt_bytes(words * 2))
+            table.update_cell_at((index, 3), str(samples))
+        except Exception:
+            pass  # the row is gone; not worth an error
 
     def _apply_program(
         self,
@@ -1709,13 +1767,7 @@ class S3kedApp(App):
         # number is the samples it references, which is the part that
         # occupies memory.
         if footprint is not None:
-            words, count = footprint
-            try:
-                self.query_one("#programs", DataTable).update_cell_at(
-                    (index, 2), f"{_fmt_bytes(words * 2)} / {count} smp"
-                )
-            except Exception:
-                pass  # the row is gone; not worth an error
+            self._set_program_footprint(index, footprint)
 
         table = self.query_one("#keygroups", DataTable)
         table.clear()
@@ -2049,7 +2101,7 @@ class S3kedApp(App):
         try:
             table.clear()
             for index, name in enumerate(self._programs):
-                table.add_row(str(index), name, "")
+                table.add_row(str(index), name, "", "")
             if self._programs:
                 table.move_cursor(row=row)
         finally:

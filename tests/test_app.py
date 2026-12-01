@@ -5854,7 +5854,8 @@ async def test_the_programs_pane_sizes_the_data_a_program_links():
         table.move_cursor(row=1)
         for _ in range(60):
             await pilot.pause()
-        cell = str(table.get_row_at(1)[2])
+        size_cell = str(table.get_row_at(1)[2])
+        smp_cell = str(table.get_row_at(1)[3])
 
         # independent expected total
         bridge = app.bridge
@@ -5882,5 +5883,30 @@ async def test_the_programs_pane_sizes_the_data_a_program_links():
                 words += int.from_bytes(bytes(raw), "little")
 
     assert words > 0, "the fixture needs a program that links samples"
-    assert cell.startswith(_fmt_bytes(words * 2)), (cell, _fmt_bytes(words * 2))
-    assert cell.endswith(f"/ {sum(1 for n in names if n in resident)} smp"), cell
+    assert size_cell == _fmt_bytes(words * 2), (size_cell, _fmt_bytes(words * 2))
+    assert smp_cell == str(sum(1 for n in names if n in resident)), smp_cell
+
+
+async def test_every_program_row_gets_its_size_without_being_focused():
+    """The scan fills all rows; a blank row must not read as "no data".
+
+    Computing the footprint only for the selected program left the other
+    rows empty until they were focused, which looks like the data does not
+    exist rather than like it has not been read yet.
+    """
+    from textual.widgets import DataTable
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        table = app.query_one("#programs", DataTable)
+        assert table.row_count
+        sizes = [str(table.get_row_at(r)[2]) for r in range(table.row_count)]
+        counts = [str(table.get_row_at(r)[3]) for r in range(table.row_count)]
+        assert all(s and s != "—" for s in sizes), sizes
+        assert all(c.isdigit() for c in counts), counts
