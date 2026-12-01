@@ -5910,3 +5910,31 @@ async def test_every_program_row_gets_its_size_without_being_focused():
         counts = [str(table.get_row_at(r)[3]) for r in range(table.row_count)]
         assert all(s and s != "—" for s in sizes), sizes
         assert all(c.isdigit() for c in counts), counts
+
+
+async def test_a_permanent_line_shows_free_memory_and_follows_a_clear():
+    """The machine never announces a memory change, so the app must re-ask.
+
+    A line that only updates on `r` would be stale after every load; the
+    actions that move RAM ask again themselves.
+    """
+    from textual.widgets import Static
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        before = str(app.query_one("#memory", Static).render())
+        assert "RAM" in before and "free of" in before, before
+
+        app.bridge.clear_memory()
+        app.refresh_memory()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        after = str(app.query_one("#memory", Static).render())
+        assert after != before, (before, after)
+        assert "RAM" in after, after

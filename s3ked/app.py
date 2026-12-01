@@ -1244,6 +1244,9 @@ class S3kedApp(App):
     DataTable { height: 1fr; }
     .pane-title { background: $panel; padding: 0 1; }
     #status { height: auto; padding: 0 1; }
+    /* Permanent, unlike #status: the machine's free memory is ambient
+       information, and it must not scroll away with the last message. */
+    #memory { height: 1; padding: 0 1; color: $text-muted; }
     /* A refusal has to be seen. The gate-locked message sat in the same
        muted style as "5 program(s), 9 sample(s)", so pressing a key and
        having nothing happen read as a broken feature rather than a closed
@@ -1456,6 +1459,7 @@ class S3kedApp(App):
                 yield Static("Disk", classes="pane-title", id="disk-title")
                 yield DataTable(id="volumes", cursor_type="row")
         yield Static("", id="status")
+        yield Static("", id="memory")
         # Not Footer(): it is one line and truncates. See KeyHints.
         #
         # Built from BINDINGS rather than written out: a hand-written legend
@@ -1467,6 +1471,7 @@ class S3kedApp(App):
     def on_mount(self) -> None:
         self.title = "s3ked"
         self.sub_title = self.bridge.description
+        self.refresh_memory()
         # Says what to press rather than sitting blank: an empty pane with a
         # one-word title reads as broken, and this one is empty on every
         # launch by design.
@@ -1693,6 +1698,53 @@ class S3kedApp(App):
             return words, found
         except Exception:
             return None
+
+    @work(thread=True)
+    def refresh_memory(self) -> None:
+        """Re-read free memory for the permanent line.
+
+        Called after anything that can move it -- a load, a clear, a delete,
+        a manual refresh -- rather than on a timer: the machine has no
+        notification for this, and polling would put a round trip on a
+        clock.
+        """
+        try:
+            with self._bridge_lock:
+                status = self.bridge.status()
+        except Exception:
+            return
+        self.call_from_thread(self._set_memory, status.free_words, status.max_words)
+
+    def _mark_memory_stale(self) -> None:
+        """Say the memory line is stale rather than probing a loading machine.
+
+        Closing the load dialog says "I have stopped waiting", not "the
+        machine is idle". §71's machine was wedged by polls during a load, so
+        this does not ask; it says so, and `r` asks.
+        """
+        try:
+            self.query_one("#memory", Static).update(
+                "RAM  ?  — the machine was loading; press r to re-read"
+            )
+        except Exception:
+            pass
+
+    def _set_memory(self, free, total) -> None:
+        """Show free memory, and keep the load budget in step with it.
+
+        The load confirmation reads `_words_free`, so the line and the
+        budget are one fact rather than two reads that can disagree.
+        """
+        self._words_free = free
+        self._total_words = total
+        if free is None or total is None:
+            text = "RAM  unknown — the machine did not answer"
+        else:
+            text = f"RAM  {_fmt_bytes(free * 2)} free of {_fmt_bytes(total * 2)}"
+        try:
+            self.query_one("#memory", Static).update(text)
+        except Exception:
+            pass
 
     @work(thread=True)
     def scan_program_footprints(self, token: int) -> None:
@@ -1983,6 +2035,7 @@ class S3kedApp(App):
             self._refresh_multi()
         if self._disk_read:
             self._read_disk_worker()
+        self.refresh_memory()
 
     def _refresh_multi(self) -> None:
         """Re-read the multi in place, keeping the cursor where it was.
@@ -2978,6 +3031,10 @@ class S3kedApp(App):
                 return
             self.notify_status("re-reading after the load…")
             self._load_catalog()
+            # NOT `refresh_memory`: §71 wedged a machine by probing around a
+            # load, and this app's rule is that the trigger stops and the
+            # person refreshes. The line says it is stale instead.
+            self._mark_memory_stale()
 
         self.push_screen(LoadingScreen(leftover=leftover), done)
 
@@ -3310,11 +3367,9 @@ class S3kedApp(App):
         # everything fit. Read in the worker above, under the bridge lock;
         # calling it here would issue MIDI from the UI thread.
         if status is not None:
-            self._words_free = status.free_words
-            self._total_words = status.max_words
+            self._set_memory(status.free_words, status.max_words)
         else:
-            self._words_free = None
-            self._total_words = None
+            self._set_memory(None, None)
         where = self._describe_source(source)
         loaded = f", {len(entries)} items" if entries else ""
         cost = ""
@@ -4220,6 +4275,7 @@ class S3kedApp(App):
         self._refresh_write_badge()
         self.notify_status(message)
         self._load_catalog()
+        self.refresh_memory()
 
     # -- events -------------------------------------------------------------
 
