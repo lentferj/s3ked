@@ -5854,8 +5854,8 @@ async def test_the_programs_pane_sizes_the_data_a_program_links():
         table.move_cursor(row=1)
         for _ in range(60):
             await pilot.pause()
-        size_cell = str(table.get_row_at(1)[2])
-        smp_cell = str(table.get_row_at(1)[3])
+        size_cell = str(table.get_row_at(1)[3])
+        smp_cell = str(table.get_row_at(1)[4])
 
         # independent expected total
         bridge = app.bridge
@@ -5906,8 +5906,8 @@ async def test_every_program_row_gets_its_size_without_being_focused():
         await pilot.pause()
         table = app.query_one("#programs", DataTable)
         assert table.row_count
-        sizes = [str(table.get_row_at(r)[2]) for r in range(table.row_count)]
-        counts = [str(table.get_row_at(r)[3]) for r in range(table.row_count)]
+        sizes = [str(table.get_row_at(r)[3]) for r in range(table.row_count)]
+        counts = [str(table.get_row_at(r)[4]) for r in range(table.row_count)]
         assert all(s and s != "—" for s in sizes), sizes
         assert all(c.isdigit() for c in counts), counts
 
@@ -5938,3 +5938,68 @@ async def test_a_permanent_line_shows_free_memory_and_follows_a_clear():
         after = str(app.query_one("#memory", Static).render())
         assert after != before, (before, after)
         assert "RAM" in after, after
+
+
+async def test_the_programs_pane_shows_the_device_number_and_flags_duplicates():
+    """The list position is not the number that plays a program (§91).
+
+    Two volumes loaded without renumbering both carry number 1, and a change
+    fires BOTH. Showing only the list position hides that completely.
+    """
+    from textual.widgets import DataTable
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        same = app.bridge.get_header("program", 0)["PRGNUM"]
+        app.bridge.set_parameter(("program", "PRGNUM"), 1, same)
+        app.action_refresh()
+        for _ in range(80):
+            await pilot.pause()
+        table = app.query_one("#programs", DataTable)
+        prg = [str(table.get_row_at(r)[1]).strip() for r in range(table.row_count)]
+        assert prg[0] == prg[1], prg
+        assert prg[0].endswith("!"), prg
+        from textual.widgets import Static
+
+        title = str(app.query_one("#programs-title", Static).render())
+        assert "share a number" in title, title
+
+
+async def test_renumbering_through_the_master_screen_removes_duplicates():
+    """The panel's RNUM -> SEQU, reachable from the app."""
+    from textual.widgets import DataTable
+
+    from s3ked.app import ConfirmScreen, MasterScreen, S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        same = app.bridge.get_header("program", 0)["PRGNUM"]
+        app.bridge.set_parameter(("program", "PRGNUM"), 1, same)
+
+        await pilot.press("m")
+        for _ in range(30):
+            await pilot.pause()
+        assert isinstance(app.screen, MasterScreen), type(app.screen)
+        await pilot.press("5")
+        await pilot.press("enter")
+        for _ in range(30):
+            await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen), type(app.screen)
+        await pilot.press("y")
+        for _ in range(80):
+            await pilot.pause()
+
+        values = [
+            app.bridge.get_header("program", i)["PRGNUM"]
+            for i in range(len(app.bridge.program_list()))
+        ]
+        assert len(values) == len(set(values)), values
+        table = app.query_one("#programs", DataTable)
+        prg = [str(table.get_row_at(r)[1]).strip() for r in range(table.row_count)]
+        assert not any(v.endswith("!") for v in prg), prg

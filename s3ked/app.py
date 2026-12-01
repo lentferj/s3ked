@@ -306,6 +306,7 @@ class MasterScreen(ModalScreen[Optional[str]]):
         "2": ("delete_keygroup", "Delete the selected keygroup"),
         "3": ("delete_sample", "Delete the selected sample"),
         "4": ("clear_memory", "Clear memory — delete EVERY program and sample"),
+        "5": ("renumber_programs", "Renumber programs 1, 2, 3 … in list order"),
     }
 
     #: How fast the armed line alternates. Fast enough to read as urgent,
@@ -1482,7 +1483,7 @@ class S3kedApp(App):
             self.query_one(f"#{widget_id}").display = False
         for table_id, columns in (
             ("multi-parts", ("", "section", "program", "ch")),
-            ("programs", ("num", "name", "data", "smp")),
+            ("programs", ("num", "prg", "name", "data", "smp")),
             ("keygroups", ("kg", "range")),
             ("samples", ("sample", "status")),
             ("volumes", ("vol", "name", "size")),
@@ -1495,6 +1496,7 @@ class S3kedApp(App):
                 # clipped to its first characters -- "246.5 KB / 8 smp"
                 # showed as "246.", which reads as a number, not a size.
                 table.add_column("num", width=4)
+                table.add_column("prg", width=5)
                 table.add_column("name")
                 table.add_column("data", width=9)
                 table.add_column("smp", width=4)
@@ -1565,7 +1567,7 @@ class S3kedApp(App):
         try:
             table.clear()
             for index, name in enumerate(programs):
-                table.add_row(str(index), name, "", "")
+                table.add_row(str(index), "", name, "", "")
         finally:
             self._refilling = False
         # Fill every row's size in the background: the references live in
@@ -1773,16 +1775,61 @@ class S3kedApp(App):
             except Exception:
                 continue
             if footprint is not None:
-                self.call_from_thread(self._set_program_footprint, index, footprint)
+                self.call_from_thread(
+                    self._set_program_footprint,
+                    index,
+                    footprint,
+                    header.get("PRGNUM"),
+                )
+        self.call_from_thread(self._flag_duplicate_program_numbers)
 
-    def _set_program_footprint(self, index: int, footprint) -> None:
+    def _set_program_footprint(self, index: int, footprint, prgnum=None) -> None:
         words, samples = footprint
         try:
             table = self.query_one("#programs", DataTable)
-            table.update_cell_at((index, 2), _fmt_bytes(words * 2))
-            table.update_cell_at((index, 3), str(samples))
+            if prgnum is not None:
+                table.update_cell_at((index, 1), str(prgnum))
+            table.update_cell_at((index, 3), _fmt_bytes(words * 2))
+            table.update_cell_at((index, 4), str(samples))
         except Exception:
             pass  # the row is gone; not worth an error
+
+    def _flag_duplicate_program_numbers(self) -> None:
+        """Mark programs that share a device number: they STACK (§91).
+
+        The list position is not the number that plays a program, and two
+        volumes loaded without renumbering each start at 1. A user looking at
+        `num 0` and `num 1` has no way to see that both answer program change
+        1, and one change fires both.
+        """
+        table = self.query_one("#programs", DataTable)
+        seen: Dict[str, List[int]] = {}
+        for row in range(table.row_count):
+            try:
+                value = str(table.get_row_at(row)[1]).strip()
+            except Exception:
+                continue
+            if value.isdigit():
+                seen.setdefault(value, []).append(row)
+        dupes = {v: rows for v, rows in seen.items() if len(rows) > 1}
+        for value, rows in dupes.items():
+            for row in rows:
+                try:
+                    table.update_cell_at((row, 1), f"{value} !")
+                except Exception:
+                    pass
+        # The count goes in the pane title, not the status line. A background
+        # scan must not overwrite what the action just said -- a clear-then-
+        # load's "leftover removed" was being replaced by this a moment later.
+        try:
+            title = self.query_one("#programs-title", Static)
+            if dupes:
+                total = sum(len(rows) for rows in dupes.values())
+                title.update(f"Programs — {total} share a number (m to renumber)")
+            else:
+                title.update("Programs")
+        except Exception:
+            pass
 
     def _apply_program(
         self,
@@ -1819,7 +1866,7 @@ class S3kedApp(App):
         # number is the samples it references, which is the part that
         # occupies memory.
         if footprint is not None:
-            self._set_program_footprint(index, footprint)
+            self._set_program_footprint(index, footprint, header.get("PRGNUM"))
 
         table = self.query_one("#keygroups", DataTable)
         table.clear()
@@ -2154,7 +2201,7 @@ class S3kedApp(App):
         try:
             table.clear()
             for index, name in enumerate(self._programs):
-                table.add_row(str(index), name, "", "")
+                table.add_row(str(index), "", name, "", "")
             if self._programs:
                 table.move_cursor(row=row)
         finally:
@@ -4124,10 +4171,57 @@ class S3kedApp(App):
         def chosen(action: Optional[str]) -> None:
             if action == "clear_memory":
                 self._confirm_clear()
+            elif action == "renumber_programs":
+                self._confirm_renumber()
             elif action:
                 self._confirm_destructive(action, index)
 
         self.push_screen(MasterScreen(context), chosen)
+
+    def _confirm_renumber(self) -> None:
+        """Give every resident program a distinct number, in list order.
+
+        The panel's `RNUM` -> `SEQU`. Loading volumes without it leaves
+        programs sharing a number, and programs sharing a number **stack**:
+        one program change fires all of them (§91). The numbers are assigned
+        in list order, so the write leaves the list already in number order
+        -- which is the half of `BTSORT` this needs, and the half that can be
+        had (§92).
+        """
+        if not self.allow_write:
+            self.notify_status("write gate is locked — press w to arm it", refused=True)
+            return
+        self.push_screen(
+            ConfirmScreen(
+                "Renumber every resident program 1, 2, 3 … in list order?\n"
+                "Programs that shared a number will stop stacking on one "
+                "program change."
+            ),
+            lambda ok: self._renumber_now() if ok else None,
+        )
+
+    def _renumber_now(self) -> None:
+        self.notify_status("renumbering…")
+        self._renumber_now_worker()
+
+    @work(thread=True)
+    def _renumber_now_worker(self) -> None:
+        try:
+            with self._bridge_lock:
+                result = self.bridge.renumber_programs()
+        except Exception as exc:
+            self.call_from_thread(self.notify_status, f"renumber: {exc}", refused=True)
+            return
+        did = result.get("renumbered", 0)
+        beyond = result.get("beyond_range", 0)
+        message = f"renumbered {did} program(s)"
+        if beyond:
+            message += f"; {beyond} left alone, beyond the 0-127 range"
+        self.call_from_thread(self._after_renumber, message)
+
+    def _after_renumber(self, message: str) -> None:
+        self.notify_status(message)
+        self._load_catalog()
 
     def _confirm_clear(self) -> None:
         """The remote half of the panel's CLR: delete everything resident.
