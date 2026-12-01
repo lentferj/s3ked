@@ -1244,6 +1244,10 @@ class S3kedApp(App):
     #right { width: 60%; }
     DataTable { height: 1fr; }
     .pane-title { background: $panel; padding: 0 1; }
+    /* A pane title carrying a problem, not just a name. Same treatment as a
+       refused status: the eye has to land on it without being told, and a
+       missing-samples count is the only sign of a load the machine stopped. */
+    .pane-title.-warn { background: $error; color: $text; text-style: bold; }
     #status { height: auto; padding: 0 1; }
     /* Permanent, unlike #status: the machine's free memory is ambient
        information, and it must not scroll away with the last message. */
@@ -1358,11 +1362,6 @@ class S3kedApp(App):
         self._config_path = config_path
         self._bridge_lock = threading.Lock()
         self._programs: List[str] = []
-        #: Real RPLIST indices in the order the Programs pane draws them. The
-        #: machine's list stays in load order and does not re-sort after a
-        #: PRGNUM write (§92), so the display sorts itself by program number
-        #: and remembers that order across catalog reloads.
-        self._program_order: List[int] = []
         #: Counts shown in the Programs pane's title, from the background scan.
         self._duplicate_total = 0
         self._missing_programs = 0
@@ -1574,10 +1573,8 @@ class S3kedApp(App):
         self._refilling = True
         try:
             table.clear()
-            order = self._program_display_order(len(programs))
-            self._program_order = order
-            for index in order:
-                table.add_row(str(index), "", programs[index], "", "")
+            for index, name in enumerate(programs):
+                table.add_row(str(index), "", name, "", "")
         finally:
             self._refilling = False
         # Fill every row's size in the background: the references live in
@@ -1599,10 +1596,7 @@ class S3kedApp(App):
         # Keep the selection: restore the cursor to the captured row and load
         # that same program, so a refresh never moves the user and a later
         # write cannot land on a program the cursor no longer names.
-        for row in range(table.row_count):
-            if str(table.get_row_at(row)[0]).strip() == str(selected):
-                table.move_cursor(row=row)
-                break
+        table.move_cursor(row=selected)
         region, index, keygroup = self._param_context
         self._load_program(selected, restore=(region, index, keygroup))
 
@@ -1800,7 +1794,6 @@ class S3kedApp(App):
                     footprint,
                     header.get("PRGNUM"),
                 )
-        self.call_from_thread(self._sort_programs_by_number)
         self.call_from_thread(self._flag_duplicate_program_numbers)
         self.call_from_thread(self._flag_missing_samples, missing_programs, missing_samples)
 
@@ -1864,7 +1857,9 @@ class S3kedApp(App):
             notes.append(f"{self._duplicate_total} share a number (m to renumber)")
         text = "Programs" + (" — " + "; ".join(notes) if notes else "")
         try:
-            self.query_one("#programs-title", Static).update(text)
+            title = self.query_one("#programs-title", Static)
+            title.update(text)
+            title.set_class(bool(notes), "-warn")
         except Exception:
             pass
 
@@ -2237,15 +2232,10 @@ class S3kedApp(App):
         self._refilling = True
         try:
             table.clear()
-            order = self._program_display_order(len(self._programs))
-            self._program_order = order
-            for index in order:
-                table.add_row(str(index), "", self._programs[index], "", "")
+            for index, name in enumerate(self._programs):
+                table.add_row(str(index), "", name, "", "")
             if self._programs:
-                for at in range(table.row_count):
-                    if str(table.get_row_at(at)[0]).strip() == str(selected):
-                        table.move_cursor(row=at)
-                        break
+                table.move_cursor(row=selected)
         finally:
             self._refilling = False
         self.notify_status(
@@ -3503,8 +3493,9 @@ class S3kedApp(App):
     def _selected_program(self) -> Optional[int]:
         """The real RPLIST index under the cursor.
 
-        The pane is drawn in program-number order, so the row is NOT the
-        index: `num` carries the index, and every write addresses by it.
+        Read from the `num` cell rather than the row: the two agree today,
+        and reading the cell keeps them agreeing if the display is ever
+        ordered differently from the machine.
         """
         table = self.query_one("#programs", DataTable)
         if not table.row_count or table.cursor_row >= table.row_count:
@@ -3513,48 +3504,6 @@ class S3kedApp(App):
             return int(str(table.get_row_at(table.cursor_row)[0]).strip())
         except (ValueError, IndexError):
             return None
-
-    def _program_display_order(self, count: int) -> List[int]:
-        """RPLIST indices in the order the pane should draw them."""
-        order = [i for i in self._program_order if i < count]
-        seen = set(order)
-        order.extend(i for i in range(count) if i not in seen)
-        return order
-
-    def _sort_programs_by_number(self) -> None:
-        """Draw the Programs pane in program-number order.
-
-        The machine's RPLIST stays in load order and does not re-sort a
-        PRGNUM write (§92), so a renumber can leave the numbers ascending
-        while the list is not. Sorting the display is the app's job; `num`
-        keeps the real index, which is what addresses a program.
-        """
-        table = self.query_one("#programs", DataTable)
-        rows = []
-        for at in range(table.row_count):
-            cells = [str(x) for x in table.get_row_at(at)]
-            try:
-                key = int(cells[1].strip().rstrip("!").strip())
-            except (ValueError, IndexError):
-                return  # not filled yet; the machine's order stands
-            rows.append((key, cells))
-        if [k for k, _cells in rows] == sorted(k for k, _cells in rows):
-            return
-        selected = self._selected_program()
-        self._refilling = True
-        try:
-            table.clear()
-            ordered = sorted(rows, key=lambda pair: pair[0])
-            for _key, cells in ordered:
-                table.add_row(*cells)
-            self._program_order = [int(cells[0]) for _key, cells in ordered]
-        finally:
-            self._refilling = False
-        if selected is not None:
-            for at in range(table.row_count):
-                if str(table.get_row_at(at)[0]).strip() == str(selected):
-                    table.move_cursor(row=at)
-                    break
 
     def _selected_param(self) -> Optional[p.Parameter]:
         table = self.query_one("#parameters", DataTable)

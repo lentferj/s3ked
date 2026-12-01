@@ -641,44 +641,36 @@ async def test_the_whole_delete_path_does_nothing_with_the_gate_locked():
         assert len(app.bridge.program_list()) == before
 
 
-async def test_the_armed_header_is_red_and_the_locked_one_is_not(tmp_path):
+async def test_the_armed_header_is_red_and_the_locked_one_is_not():
     """The armed gate is the one state where a keypress reaches the hardware.
 
     It used to use $accent, which is also ordinary emphasis elsewhere -- a
-    warning that looks like decoration is not a warning. Asserted by rendering
-    both states and diffing the colours rather than by reading the stylesheet,
-    because what matters is what appears on the screen.
+    warning that looks like decoration is not a warning. Asserted on the
+    Header's RESOLVED background, not by diffing every colour in a
+    screenshot: the demo carries a deliberate dangling sample (§73), so the
+    Programs title is legitimately red in both states and a whole-screen
+    colour diff can no longer see what arming changed.
     """
-    import re
+    from textual.widgets import Header
+
     from s3ked.app import S3kedApp
     from s3ked.demo import DemoBridge
 
-    async def render(name, keys):
+    async def header_colour(keys):
         app = S3kedApp(DemoBridge(), allow_write=False)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             for key in keys:
                 await pilot.press(key)
                 await pilot.pause()
-            out = tmp_path / f"{name}.svg"
-            app.save_screenshot(str(out))
-        return set(re.findall(r'fill="(#[0-9a-fA-F]{6})"', out.read_text(encoding="utf-8")))
+            return app.query_one(Header).styles.background
 
-    locked = await render("locked", ())
-    armed = await render("armed", ("w",))
+    locked = await header_colour(())
+    armed = await header_colour(("w",))
 
-    introduced = armed - locked
-    assert introduced, "arming the gate changed no colour at all"
-
-    def red_dominance(hexcolour: str) -> int:
-        r = int(hexcolour[1:3], 16)
-        g = int(hexcolour[3:5], 16)
-        b = int(hexcolour[5:7], 16)
-        return r - max(g, b)
-
-    assert any(red_dominance(c) > 40 for c in introduced), (
-        f"arming introduced {sorted(introduced)}, none of which reads as red"
-    )
+    assert armed != locked, "arming the gate changed no colour at all"
+    red_dominance = armed.r - max(armed.g, armed.b)
+    assert red_dominance > 40, f"armed header {armed.hex} does not read as red"
 
 
 async def test_the_disk_pane_is_empty_until_asked():
@@ -6005,35 +5997,6 @@ async def test_renumbering_through_the_master_screen_removes_duplicates():
         assert not any(v.endswith("!") for v in prg), prg
 
 
-async def test_the_program_list_sorts_by_number_and_keeps_real_indices():
-    """The machine does not re-sort a PRGNUM write (§92), so the app does.
-
-    `num` stays the real RPLIST index -- it is what addresses a program --
-    and the display follows the number that plays it.
-    """
-    from textual.widgets import DataTable
-
-    from s3ked.app import S3kedApp
-    from s3ked.demo import DemoBridge
-
-    app = S3kedApp(DemoBridge(), allow_write=True)
-    async with app.run_test(size=(130, 44)) as pilot:
-        await pilot.pause()
-        app.bridge.set_parameter(("program", "PRGNUM"), 0, 9)
-        app.bridge.set_parameter(("program", "PRGNUM"), 1, 1)
-        app.action_refresh()
-        for _ in range(120):
-            await pilot.pause()
-        table = app.query_one("#programs", DataTable)
-        prg = [int(str(table.get_row_at(r)[1]).strip().rstrip("!")) for r in range(table.row_count)]
-        nums = [int(str(table.get_row_at(r)[0])) for r in range(table.row_count)]
-        assert prg == sorted(prg), prg
-        row_of_1 = prg.index(1)
-        assert nums[row_of_1] == 1, (nums, prg)
-        table.move_cursor(row=row_of_1)
-        assert app._selected_program() == 1
-
-
 async def test_a_program_whose_samples_did_not_arrive_is_flagged():
     """How a load stopped by "insufficient waveform memory" looks in here.
 
@@ -6053,5 +6016,6 @@ async def test_a_program_whose_samples_did_not_arrive_is_flagged():
         app.action_refresh()
         for _ in range(120):
             await pilot.pause()
-        title = str(app.query_one("#programs-title", Static).render())
-        assert "missing samples" in title, title
+        widget = app.query_one("#programs-title", Static)
+        assert "missing samples" in str(widget.render()), widget.render()
+        assert widget.has_class("-warn"), "a problem needs the warning styling"
