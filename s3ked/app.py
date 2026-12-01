@@ -1358,6 +1358,14 @@ class S3kedApp(App):
         self._config_path = config_path
         self._bridge_lock = threading.Lock()
         self._programs: List[str] = []
+        #: Real RPLIST indices in the order the Programs pane draws them. The
+        #: machine's list stays in load order and does not re-sort after a
+        #: PRGNUM write (§92), so the display sorts itself by program number
+        #: and remembers that order across catalog reloads.
+        self._program_order: List[int] = []
+        #: Counts shown in the Programs pane's title, from the background scan.
+        self._duplicate_total = 0
+        self._missing_programs = 0
         self._samples: List[str] = []
         self._keygroups: int = 0
         self._program_keygroups: List[dict] = []
@@ -1566,8 +1574,10 @@ class S3kedApp(App):
         self._refilling = True
         try:
             table.clear()
-            for index, name in enumerate(programs):
-                table.add_row(str(index), "", name, "", "")
+            order = self._program_display_order(len(programs))
+            self._program_order = order
+            for index in order:
+                table.add_row(str(index), "", programs[index], "", "")
         finally:
             self._refilling = False
         # Fill every row's size in the background: the references live in
@@ -1589,7 +1599,10 @@ class S3kedApp(App):
         # Keep the selection: restore the cursor to the captured row and load
         # that same program, so a refresh never moves the user and a later
         # write cannot land on a program the cursor no longer names.
-        table.move_cursor(row=selected)
+        for row in range(table.row_count):
+            if str(table.get_row_at(row)[0]).strip() == str(selected):
+                table.move_cursor(row=row)
+                break
         region, index, keygroup = self._param_context
         self._load_program(selected, restore=(region, index, keygroup))
 
@@ -1665,7 +1678,7 @@ class S3kedApp(App):
         self._load_program_worker(index, self._claim_param_pane(), restore)
 
     def _program_footprint(self, keygroups, resident=None) -> Optional[tuple]:
-        """(words, sample count) of the samples this program references.
+        """(words, found, missing) for the samples this program references.
 
         The references are already in `keygroups` -- `_read_keygroups` reads
         all four zone names -- so this only resolves each unique name to the
@@ -1697,7 +1710,7 @@ class S3kedApp(App):
                 raw = self.bridge.get_header_bytes("sample", i, slngth.offset, slngth.size)
                 words += int.from_bytes(bytes(raw), "little")
                 found += 1
-            return words, found
+            return words, found, len(names) - found
         except Exception:
             return None
 
@@ -1764,6 +1777,8 @@ class S3kedApp(App):
                 resident = [n.strip() for n in self.bridge.sample_list()]
         except Exception:
             return
+        missing_programs = 0
+        missing_samples = 0
         for index in range(len(self._programs)):
             if token != self._footprint_token:
                 return
@@ -1775,16 +1790,22 @@ class S3kedApp(App):
             except Exception:
                 continue
             if footprint is not None:
+                _words, _found, missing = footprint
+                if missing:
+                    missing_programs += 1
+                    missing_samples += missing
                 self.call_from_thread(
                     self._set_program_footprint,
                     index,
                     footprint,
                     header.get("PRGNUM"),
                 )
+        self.call_from_thread(self._sort_programs_by_number)
         self.call_from_thread(self._flag_duplicate_program_numbers)
+        self.call_from_thread(self._flag_missing_samples, missing_programs, missing_samples)
 
     def _set_program_footprint(self, index: int, footprint, prgnum=None) -> None:
-        words, samples = footprint
+        words, samples, _missing = footprint
         try:
             table = self.query_one("#programs", DataTable)
             if prgnum is not None:
@@ -1821,13 +1842,29 @@ class S3kedApp(App):
         # The count goes in the pane title, not the status line. A background
         # scan must not overwrite what the action just said -- a clear-then-
         # load's "leftover removed" was being replaced by this a moment later.
+        self._duplicate_total = sum(len(rows) for rows in dupes.values())
+        self._refresh_programs_title()
+
+    def _flag_missing_samples(self, programs: int, samples: int) -> None:
+        """Say when programs name samples the machine does not hold.
+
+        This is how a load that stopped with "insufficient waveform memory"
+        looks from inside: the programs arrived and their samples did not.
+        The machine's LCD says so and nothing tells us -- there is no error
+        field in RSTAT -- but the references are readable, so the gap is.
+        """
+        self._missing_programs = programs
+        self._refresh_programs_title()
+
+    def _refresh_programs_title(self) -> None:
+        notes = []
+        if self._missing_programs:
+            notes.append(f"{self._missing_programs} with missing samples")
+        if self._duplicate_total:
+            notes.append(f"{self._duplicate_total} share a number (m to renumber)")
+        text = "Programs" + (" — " + "; ".join(notes) if notes else "")
         try:
-            title = self.query_one("#programs-title", Static)
-            if dupes:
-                total = sum(len(rows) for rows in dupes.values())
-                title.update(f"Programs — {total} share a number (m to renumber)")
-            else:
-                title.update("Programs")
+            self.query_one("#programs-title", Static).update(text)
         except Exception:
             pass
 
@@ -2192,18 +2229,23 @@ class S3kedApp(App):
         previous = len(self._programs)
         self._programs, self._samples = list(programs), list(samples)
         table = self.query_one("#programs", DataTable)
-        row = table.cursor_row
-        if row is None:
-            row = 0
+        selected = self._selected_program()
+        if selected is None:
+            selected = 0
         if self._programs:
-            row = min(row, len(self._programs) - 1)
+            selected = min(selected, len(self._programs) - 1)
         self._refilling = True
         try:
             table.clear()
-            for index, name in enumerate(self._programs):
-                table.add_row(str(index), "", name, "", "")
+            order = self._program_display_order(len(self._programs))
+            self._program_order = order
+            for index in order:
+                table.add_row(str(index), "", self._programs[index], "", "")
             if self._programs:
-                table.move_cursor(row=row)
+                for at in range(table.row_count):
+                    if str(table.get_row_at(at)[0]).strip() == str(selected):
+                        table.move_cursor(row=at)
+                        break
         finally:
             self._refilling = False
         self.notify_status(
@@ -2217,7 +2259,7 @@ class S3kedApp(App):
         # RowHighlighted is suppressed during the refill above, so reload the
         # selected program explicitly rather than leaving stale panes up.
         region, index, keygroup = self._param_context
-        self._load_program(row, restore=(region, index, keygroup))
+        self._load_program(selected, restore=(region, index, keygroup))
 
     @staticmethod
     def _describe_source(source) -> str:
@@ -2937,7 +2979,10 @@ class S3kedApp(App):
                 "the list that names them is inside the program file on the "
                 "disc. There is no way to read that before loading, so the "
                 "space cannot be checked in advance. Loading the program "
-                "alone (Cursor Item only) is the way to see what it needs."
+                "alone (Cursor Item only) is the way to see what it needs. "
+                "If the machine stops with INSUFFICIENT WAVEFORM MEMORY, the "
+                "samples that did not arrive are marked MISSING in the "
+                "samples pane and counted in the Programs title."
             )
         if budget is None:
             detail += (
@@ -3456,10 +3501,60 @@ class S3kedApp(App):
         )
 
     def _selected_program(self) -> Optional[int]:
+        """The real RPLIST index under the cursor.
+
+        The pane is drawn in program-number order, so the row is NOT the
+        index: `num` carries the index, and every write addresses by it.
+        """
         table = self.query_one("#programs", DataTable)
-        if not table.row_count:
+        if not table.row_count or table.cursor_row >= table.row_count:
             return None
-        return table.cursor_row
+        try:
+            return int(str(table.get_row_at(table.cursor_row)[0]).strip())
+        except (ValueError, IndexError):
+            return None
+
+    def _program_display_order(self, count: int) -> List[int]:
+        """RPLIST indices in the order the pane should draw them."""
+        order = [i for i in self._program_order if i < count]
+        seen = set(order)
+        order.extend(i for i in range(count) if i not in seen)
+        return order
+
+    def _sort_programs_by_number(self) -> None:
+        """Draw the Programs pane in program-number order.
+
+        The machine's RPLIST stays in load order and does not re-sort a
+        PRGNUM write (§92), so a renumber can leave the numbers ascending
+        while the list is not. Sorting the display is the app's job; `num`
+        keeps the real index, which is what addresses a program.
+        """
+        table = self.query_one("#programs", DataTable)
+        rows = []
+        for at in range(table.row_count):
+            cells = [str(x) for x in table.get_row_at(at)]
+            try:
+                key = int(cells[1].strip().rstrip("!").strip())
+            except (ValueError, IndexError):
+                return  # not filled yet; the machine's order stands
+            rows.append((key, cells))
+        if [k for k, _cells in rows] == sorted(k for k, _cells in rows):
+            return
+        selected = self._selected_program()
+        self._refilling = True
+        try:
+            table.clear()
+            ordered = sorted(rows, key=lambda pair: pair[0])
+            for _key, cells in ordered:
+                table.add_row(*cells)
+            self._program_order = [int(cells[0]) for _key, cells in ordered]
+        finally:
+            self._refilling = False
+        if selected is not None:
+            for at in range(table.row_count):
+                if str(table.get_row_at(at)[0]).strip() == str(selected):
+                    table.move_cursor(row=at)
+                    break
 
     def _selected_param(self) -> Optional[p.Parameter]:
         table = self.query_one("#parameters", DataTable)

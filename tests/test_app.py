@@ -6003,3 +6003,55 @@ async def test_renumbering_through_the_master_screen_removes_duplicates():
         table = app.query_one("#programs", DataTable)
         prg = [str(table.get_row_at(r)[1]).strip() for r in range(table.row_count)]
         assert not any(v.endswith("!") for v in prg), prg
+
+
+async def test_the_program_list_sorts_by_number_and_keeps_real_indices():
+    """The machine does not re-sort a PRGNUM write (§92), so the app does.
+
+    `num` stays the real RPLIST index -- it is what addresses a program --
+    and the display follows the number that plays it.
+    """
+    from textual.widgets import DataTable
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        app.bridge.set_parameter(("program", "PRGNUM"), 0, 9)
+        app.bridge.set_parameter(("program", "PRGNUM"), 1, 1)
+        app.action_refresh()
+        for _ in range(120):
+            await pilot.pause()
+        table = app.query_one("#programs", DataTable)
+        prg = [int(str(table.get_row_at(r)[1]).strip().rstrip("!")) for r in range(table.row_count)]
+        nums = [int(str(table.get_row_at(r)[0])) for r in range(table.row_count)]
+        assert prg == sorted(prg), prg
+        row_of_1 = prg.index(1)
+        assert nums[row_of_1] == 1, (nums, prg)
+        table.move_cursor(row=row_of_1)
+        assert app._selected_program() == 1
+
+
+async def test_a_program_whose_samples_did_not_arrive_is_flagged():
+    """How a load stopped by "insufficient waveform memory" looks in here.
+
+    RSTAT carries no error field, so the LCD's message cannot be read. The
+    references can: the programs arrived and their samples did not.
+    """
+    from textual.widgets import Static
+
+    from s3ked.app import S3kedApp
+    from s3ked.demo import DemoBridge
+
+    app = S3kedApp(DemoBridge(), allow_write=True)
+    async with app.run_test(size=(130, 44)) as pilot:
+        await pilot.pause()
+        app.bridge._samples = []
+        app.bridge._sample_headers = []
+        app.action_refresh()
+        for _ in range(120):
+            await pilot.pause()
+        title = str(app.query_one("#programs-title", Static).render())
+        assert "missing samples" in title, title
