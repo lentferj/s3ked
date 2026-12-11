@@ -251,9 +251,10 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'      # quote it — zsh globs brackets
 ```
 
-Requires Python 3.11+, `textual`, `python-rtmidi`, and **`vinsynlib`** — the
-shared base of this family of terminal instrument browsers, which holds the
-settings cache, the keymap and legend, the command line and the port listing.
+Requires Python 3.11+, `textual`, `python-rtmidi`, and **`vinsynlib`** (0.6.0
+or newer) — the shared base of this family of terminal instrument browsers,
+which holds the settings cache, the keymap and legend, the command line and
+the port listing.
 All three come from PyPI as wheels, so nothing needs compiling and no system
 packages are required.
 

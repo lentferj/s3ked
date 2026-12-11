@@ -39,14 +39,18 @@ import sys
 
 #: The minimum that has the API this project was written against.
 #:
-#: ``0.2.0`` is the version that added ``midi.open_remembered_or_swept``'s
+#: ``0.6.0`` is the release this project is developed and tested against.
+#: It carries the conformance check that reads Textual's merged bindings the
+#: way the running app does, and 0.4.5's hint-boundary legend cap. Earlier
+#: floors (``0.2.0`` added ``midi.open_remembered_or_swept``'s
 #: ``on_fallback`` hook, the per-file ownership guard in the settings cache,
-#: and the ``__version__`` whose absence used to be undetectable.
-MINIMUM = (0, 2, 0)
+#: and the ``__version__`` whose absence used to be undetectable; ``0.4.4``
+#: capped the shared legend) are still satisfied by it.
+MINIMUM = (0, 6, 0)
 
 #: Where to get it; on PyPI since 0.2.0. Kept in one place because it
 #: appears in the message twice and must not drift.
-SOURCE = "vinsynlib>=0.2.0"
+SOURCE = "vinsynlib>=0.6.0"
 
 
 def _release_parts(version: str, width: int) -> tuple[int, ...] | None:

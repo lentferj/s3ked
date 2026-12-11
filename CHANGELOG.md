@@ -66,6 +66,17 @@ docs; this tool implements the editor half.
   which is the point — an editor can author effects for a program destined
   for a machine that has the board (§86, §88).
 
+### Dependencies
+
+- **`vinsynlib` 0.6.0 or newer.** The shared base of this family — the
+  settings cache, keymap and legend, command line, port listing, and the
+  conformance checks the tests run — comes from PyPI as an ordinary
+  dependency, not from a copy. This project is developed and tested against
+  0.6.0: its binding checks read a screen's merged bindings as the running
+  app does, and its legend cap cuts between whole hints. The entry points
+  refuse an older install with the version that is needed rather than
+  failing later on a missing name.
+
 ### Safety
 
 This talks to a sampler that has no undo.

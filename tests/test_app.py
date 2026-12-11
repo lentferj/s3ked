@@ -1402,8 +1402,8 @@ def test_a_hint_wider_than_the_terminal_takes_its_own_line():
 def test_the_legend_caps_where_s3ked_needs_it():
     """The family caps the legend; s3ked chooses four lines, deliberately.
 
-    vinsynlib 0.4.4 truncates at ``KeyHints.MAX_LINES`` (two by default)
-    and ends the last line with a pointer to the full list, so an uncapped
+    vinsynlib truncates at ``KeyHints.MAX_LINES`` (two by default) and
+    ends the last line with a pointer to the full list, so an uncapped
     legend can no longer eat half a narrow terminal. Two is right for the
     canonical list; s3ked's is longer, and the disk browser's is longer
     still. Measured at a hundred columns (98 usable): the main legend wraps
